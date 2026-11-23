@@ -1482,9 +1482,9 @@ impl App {
     /// Shows the browser menu as a native popup under the mouse pointer.
     fn open_menu(&self) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, SetForegroundWindow,
-            TrackPopupMenu, MF_GRAYED, MF_SEPARATOR, MF_STRING, TPM_LEFTALIGN, TPM_RETURNCMD,
-            TPM_TOPALIGN,
+            AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW,
+            SetForegroundWindow, TrackPopupMenu, MF_GRAYED, MF_SEPARATOR, MF_STRING, TPM_LEFTALIGN,
+            TPM_RETURNCMD, TPM_TOPALIGN, WM_NULL,
         };
         let Some(hwnd) = self.window.get() else {
             return;
@@ -1523,6 +1523,8 @@ impl App {
         };
         unsafe {
             DestroyMenu(menu);
+            // Standard menu dismissal: keeps the owner window responsive.
+            PostMessageW(hwnd, WM_NULL, 0, 0);
         }
         self.run_menu_action(selected as u32);
     }

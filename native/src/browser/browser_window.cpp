@@ -187,7 +187,8 @@ BrowserWindow::BrowserWindow(bool private_mode, const QString& profile_name)
       : language_from_code(saved_language);
   prefer_safe_view_ = settings_.value("engine/preferSafeView", false).toBool();
   search_engine_ = settings_.value("search/engine", "duckduckgo").toString();
-  if (search_engine_ != "brave" && search_engine_ != "qwant") {
+  if (search_engine_ != "brave" && search_engine_ != "qwant" &&
+      search_engine_ != "kitten") {
     search_engine_ = "duckduckgo";
   }
 
@@ -350,14 +351,17 @@ BrowserWindow::BrowserWindow(bool private_mode, const QString& profile_name)
     });
   }
   search_engine_menu_ = settings_menu_->addMenu(QString{});
+  kitten_search_ = search_engine_menu_->addAction("Kitten Search");
   duckduckgo_ = search_engine_menu_->addAction("DuckDuckGo");
   brave_search_ = search_engine_menu_->addAction("Brave Search");
   qwant_ = search_engine_menu_->addAction("Qwant");
+  kitten_search_->setCheckable(true);
   duckduckgo_->setCheckable(true);
   brave_search_->setCheckable(true);
   qwant_->setCheckable(true);
   auto* search_engines = new QActionGroup(this);
   search_engines->setExclusive(true);
+  search_engines->addAction(kitten_search_);
   search_engines->addAction(duckduckgo_);
   search_engines->addAction(brave_search_);
   search_engines->addAction(qwant_);
@@ -536,6 +540,8 @@ BrowserWindow::BrowserWindow(bool private_mode, const QString& profile_name)
   });
   connect(duckduckgo_, &QAction::triggered, this,
           [this] { set_search_engine("duckduckgo"); });
+  connect(kitten_search_, &QAction::triggered, this,
+          [this] { set_search_engine("kitten"); });
   connect(brave_search_, &QAction::triggered, this,
           [this] { set_search_engine("brave"); });
   connect(qwant_, &QAction::triggered, this,
@@ -792,7 +798,7 @@ void BrowserWindow::set_language(UiLanguage language) {
 
 void BrowserWindow::set_search_engine(const QString& search_engine) {
   if (search_engine != "duckduckgo" && search_engine != "brave" &&
-      search_engine != "qwant") return;
+      search_engine != "qwant" && search_engine != "kitten") return;
   search_engine_ = search_engine;
   settings_.setValue("search/engine", search_engine_);
   for (int index = 0; index < tab_stack_->count(); ++index) {
@@ -927,8 +933,10 @@ void BrowserWindow::show_settings_dialog() {
   for (UiLanguage item : supported_languages()) language->addItem(language_name(item));
   language->setCurrentIndex(supported_languages().indexOf(language_));
   auto* search = new QComboBox(&dialog);
-  search->addItems({"DuckDuckGo", "Brave Search", "Qwant"});
-  search->setCurrentIndex(search_engine_ == "brave" ? 1 : search_engine_ == "qwant" ? 2 : 0);
+  search->addItems({"DuckDuckGo", "Brave Search", "Qwant", "Kitten Search"});
+  search->setCurrentIndex(search_engine_ == "brave" ? 1
+                          : search_engine_ == "qwant" ? 2
+                          : search_engine_ == "kitten" ? 3 : 0);
   auto* renderer = new QComboBox(&dialog);
   renderer->addItem("Kitten Engine (Chromium)");
   renderer->addItem("Kitten Safe View");
@@ -985,7 +993,8 @@ void BrowserWindow::show_settings_dialog() {
     set_language(languages.at(language->currentIndex()));
   }
   set_search_engine(search->currentIndex() == 1 ? "brave"
-                    : search->currentIndex() == 2 ? "qwant" : "duckduckgo");
+                    : search->currentIndex() == 2 ? "qwant"
+                    : search->currentIndex() == 3 ? "kitten" : "duckduckgo");
   prefer_safe_view_ = renderer->currentIndex() == 1;
   settings_.setValue("engine/preferSafeView", prefer_safe_view_);
   settings_.setValue("session/restore", restore->isChecked());
@@ -1218,6 +1227,7 @@ void BrowserWindow::apply_language() {
   duckduckgo_->setChecked(search_engine_ == "duckduckgo");
   brave_search_->setChecked(search_engine_ == "brave");
   qwant_->setChecked(search_engine_ == "qwant");
+  kitten_search_->setChecked(search_engine_ == "kitten");
   rebuild_bookmarks_menu();
   rebuild_bookmarks_bar();
   update_chrome();

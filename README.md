@@ -1,83 +1,127 @@
 # Open Kitten 2.0
 
-Open Kitten is a native Windows browser built with the same primary language
-families used by Brave: C++ for the browser and rendering engine, Rust for
-security-sensitive URL filtering, and TypeScript for internal WebUI sources.
-Python and PyQt are not part of the application or build.
+Open Kitten is a private, Rust-native web browser for Windows. The browser you
+ship is `native/rust/kitten-shell`: a Win32 window hosting Microsoft Edge
+WebView2 for page rendering, with the whole browser shell — tabs, toolbar,
+shields, bookmarks, history, downloads, settings, persistence — written in Rust.
 
-## Kitten Engine 2.0
+There is **no telemetry, no account, no remote sync and no ad or affiliate code**.
+The only network traffic is the pages you open and the searches you type.
 
-Kitten Engine 2.0 combines two C++ rendering paths. Modern websites use the
-installed Microsoft Edge WebView2 Chromium runtime, providing current HTML,
-CSS, JavaScript, WebAssembly, media, forms, cookies and Web storage. Kitten Safe
-View remains an independent text-first renderer for restricted reading without
-remote scripts. Rust supplies URL cleanup and tracking-host protection.
+## What it does
 
-The browser includes tabs, Chromium history, session restore, bookmarks,
-private windows, downloads, printing, find-in-page, developer tools, zoom,
-full screen, reopening closed tabs, connection status and French/English UI.
-Profiles isolate Chromium storage and Open Kitten preferences. The browser also
-supports searchable profile history, pinned and grouped tabs, importing browser
-bookmarks, installing local unpacked Chromium extensions, WebView2 password
-autofill controls, strict tracking prevention and a portable profile export for
-moving non-secret data between devices.
-Its site-protection panel reports blocked resources and provides direct access
-to the isolated Safe View. DuckDuckGo, Brave Search and Qwant can be selected
-as the persistent address-bar search provider.
-Its compact dark shell places the tab strip above a unified address bar, adds a
-bookmark bar, a downloads control and a privacy-dashboard new-tab page. Links that
-request a new window open in a new tab, sensitive site permissions require an
-explicit decision, and the tab context menu supports reload, duplicate and
-bulk close actions.
+Interface (HTML/CSS chrome rendered in its own WebView2 view):
 
-The interface can be switched between French, English, Spanish, German,
-Italian, Portuguese, Dutch, Polish, Japanese and Simplified Chinese. The
-settings also provide a persistent rendering choice between Kitten Engine for
-full Chromium compatibility and the restricted Kitten Safe View.
+- Brave-style dark tab strip with pinned tabs (right-click a tab to pin),
+  middle-click to close, `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab`.
+- Toolbar: back, forward, reload, home, address + search field, bookmark star,
+  find, downloads, menu.
+- **Shields** button with a per-tab counter of blocked tracker requests.
+- Bookmark bar that can be shown or hidden (setting is persisted).
+- Find bar (`Ctrl+F`) with next/previous and a found/not-found indicator.
+- Menu: new tab, new private window, history, downloads, bookmarks, settings,
+  bookmark import, about, quit.
 
-Kitten Safe View remains deliberately limited. The normal rendering path is
-Chromium-compatible, but Brave-specific hosted services are separate products.
-The exact gap is documented in `docs/BRAVE_PARITY.md`.
+Behaviour:
 
-## Build on Windows
+- **Kitten Search is the default engine** and the hero of the new-tab page. The
+  address bar searches with the selected engine; bare hosts are upgraded to
+  HTTPS. Other engines (Brave Search, Qwant, DuckDuckGo) stay selectable in
+  settings, which also shows the active endpoint.
+- Tracker hosts are blocked before the request leaves the browser, and HTTPS to
+  HTTP redirects are refused. Ten languages in the built-in pages, French or
+  English in the chrome.
+- **Kitten Safe View** fetches a page on a worker thread (never blocking the UI),
+  rewrites it to static HTML and turns JavaScript off in the engine before
+  rendering. No scripts, iframes or remote images.
+- Every tab's URL, pinned flag and title are persisted; the whole session is
+  restored on startup when the option is on. Private windows never save
+  history, bookmarks or session.
+- Downloads go to your `Downloads` folder with a collision-free file name and a
+  `kitten://downloads` page showing size and state for the session.
+- Site permissions (camera, microphone, location, notifications, clipboard,
+  files) always ask with a native dialog and are never silently remembered.
 
-Required tools:
+## Known limitations (read before using it as a daily driver)
 
-- CMake 3.24 or newer (Ninja or Visual Studio 2022 generator)
-- a C++20 compiler (MSVC or Clang)
-- Qt 6.6 or newer: Core, Gui, Network and Widgets
-- stable Rust with Cargo
-- Node.js 20 or newer with npm or pnpm
-- Inno Setup 6 for the Windows installer
-- Microsoft Edge WebView2 Runtime (evergreen)
+- **One rendering view is shared by all tabs.** Switching tabs re-navigates the
+  shared WebView2 view, so scroll position and per-tab back/forward history are
+  not preserved yet. Tabs, pinning, titles and URLs are real; independent
+  renderer state per tab is not.
+- There is no updater and no signed release feed; build from source.
+- No extension manager UI (WebView2 extensions are disabled intentionally).
+- Kitten Safe View is a reduced reading mode, not a security boundary; see
+  `SECURITY.md`.
+- Downloads are tracked for the current session only.
 
-The minimal native WebView2 SDK required for compilation is retained under
-`third_party/webview2`; .NET, x86, ARM and code-generation files are excluded.
+## Build, test and run
+
+Requirements: stable Rust, the Microsoft Edge WebView2 Evergreen runtime.
 
 ```powershell
-./packaging/build.ps1
+cargo test  --manifest-path native/rust/Cargo.toml --workspace
+cargo build --release --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten
+native/rust/target/release/open-kitten.exe
 ```
 
-The portable application is installed into `dist/OpenKitten`; a portable ZIP
-and the Windows installer are written to `release`. The build runs the C++, Rust
-and TypeScript checks plus packaged self-tests for the Rust bridge, the normal UI
-and private mode before creating the release artifacts. The same native quality
-gates run in Windows GitHub Actions.
+Verification that works without a desktop (used by CI):
+
+```powershell
+native/rust/target/release/open-kitten.exe --self-test   # 12 checks, exit 0 on success
+```
+
+`--self-test` checks the URL policy, tracker matching, tracking-parameter
+stripping, HTTPS-downgrade refusal, the 5 MiB Safe View limit, the default
+search engine and endpoint, address-input resolution, session caps, preference
+defaults, the WebView2 runtime, the packaged loader DLL and a profile-store
+round trip. It exits non-zero and prints the failing check otherwise.
+
+Optional smoke tests (need a desktop session):
+
+```powershell
+native/rust/target/release/open-kitten.exe --ui-smoke-test
+native/rust/target/release/open-kitten.exe --private-smoke-test
+```
+
+Packaging (portable ZIP + Inno Setup installer, runs tests and self-test first):
+
+```powershell
+./packaging/build-rust.ps1
+```
 
 ## Source layout
 
 ```text
-native/include/       Kitten Engine public C++ interfaces
-native/src/engine/    HTML, CSS, URL and layout implementation
-native/src/browser/   Qt browser shell, tabs and Rust bridge
-native/rust/          Memory-safe privacy component
-native/webui/         Internal TypeScript WebUI sources
-native/tests/         Native engine tests
-assets/               Application icons
-packaging/            Native Windows build and installer files
+native/rust/kitten-shell/src/
+    main.rs            Win32 + WebView2 wiring, App state, commands, shortcuts
+    chrome.rs          tabs / toolbar / shields / find bar (HTML + state JSON)
+    pages.rs           new tab, shields, settings, history, bookmarks, errors
+    downloads.rs       file naming and kitten://downloads
+    selfcheck.rs       headless --self-test
+    safeview_async.rs  off-thread Safe View fetch + render
+    policy.rs          navigation and resource policy
+    fetch.rs, net.rs   Safe View fetch policy and transport
+    search.rs          engine table, Kitten Search endpoint, query URLs
+    store.rs, prefs.rs, session.rs, history.rs, profile.rs, localization.rs
+native/rust/kitten-engine/     HTML parser, CSS, layout, URL policy (no deps)
+native/rust/security_core/     tracker host/parameter filtering
+native/src, native/include/    legacy C++/Qt shell (reference only, not built by cargo)
+kitten-search/, kitten-search-rs/  optional search index service and its Rust port
+packaging/                     build-rust.ps1 (Rust), build.ps1 (legacy C++/Qt)
 ```
+
+## Privacy
+
+- Nothing is sent anywhere except requests for pages you open and queries you
+  search. There is no analytics endpoint in the source.
+- History, bookmarks, preferences and the session are JSON files in
+  `%LOCALAPPDATA%\Open Kitten\Default` (override with `OPEN_KITTEN_DATA_DIR`).
+- Tracker blocking and URL cleanup run locally; the tracker list and parameter
+  list live in `native/rust/security_core/src/lib.rs`.
+- `kitten://privacy` lists exactly what is blocked, and settings state the
+  default search endpoint.
 
 ## License
 
-Open Kitten source code is distributed under the GNU GPL v3.0 or later. Qt and
-other third-party components remain under their respective licenses.
+Open Kitten source is distributed under the GNU GPL v3.0 or later. Third-party
+components keep their own licenses; see `THIRD_PARTY_NOTICES.md`.

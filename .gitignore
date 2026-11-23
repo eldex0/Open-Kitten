@@ -6,12 +6,24 @@ local-backups/
 build/
 dist/
 release/
-native/rust/security_core/target/
+target/
+native/rust/**/target/
 
 # TypeScript dependencies and generated output
 native/webui/node_modules/
 native/webui/dist/
+kitten-search/node_modules/
+kitten-search/.next/
+kitten-search/dist/
 third_party/*.nupkg
+
+# Headless self-test scratch directories
+open-kitten-self-test-*/
+
+# External search-site starter: its own git repository, not part of the browser
+# build. Keep it out of this history; the Rust connector port lives in
+# kitten-search-rs/.
+kitten-search/
 
 # Local logs and editor state
 *.log
@@ -33,3 +45,6 @@ Desktop.ini
 *.tmp
 *.bak
 *.swp
+*.obj
+*.pdb
+*.ilk

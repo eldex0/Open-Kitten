@@ -1,0 +1,1385 @@
+//! Open Kitten — pure-Rust Win32 + WebView2 browser shell.
+//!
+//! Two WebView2 views share one native window: an HTML "chrome" strip (tabs,
+//! toolbar, shields, bookmarks bar, find bar) and the page content view. The
+//! chrome posts commands as JSON; Rust answers by pushing state back. All
+//! persistence is local JSON in the profile directory — there is no telemetry.
+
+mod safeview_async;
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use kitten_shell::{
+    bookmarks_page, chrome, downloads, error_page, evaluate_navigation, evaluate_resource,
+    extract_urls, history_page, home_page, human_size, import_bookmarks, language_code,
+    language_from_code, normalized_search_engine, privacy_page, resolve_input, search_engine_name,
+    selfcheck, settings_page, DownloadRow, History, NavigationDecision, Session, SessionTab, Store,
+    UiLanguage,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+use windows_sys::Win32::UI::WindowsAndMessaging::MoveWindow;
+use windows_webview::{
+    AcceleratorKeyPressedArgs, Color, Controller, ControllerOptions, DownloadOperation,
+    DownloadStartingArgs, Environment, EnvironmentOptions, KeyEventKind, NavigationStartingArgs,
+    NewWindowRequestedArgs, PermissionKind, PermissionRequestedArgs, PermissionState,
+    ProcessFailedKind, WebMessageReceivedArgs, WebResourceRequest, WebResourceResponse, WebView,
+};
+use windows_window::{quit, run, Window};
+
+type Hwnd = *mut core::ffi::c_void;
+
+/// One tab.
+#[derive(Clone)]
+struct Tab {
+    url: String,
+    title: String,
+    pinned: bool,
+    blocked: u32,
+}
+
+/// One download started in this session.
+#[derive(Clone)]
+struct DownloadItem {
+    url: String,
+    path: String,
+    operation: DownloadOperation,
+}
+
+/// Shared browser state. Every field is interior-mutable so event handlers can
+/// take `&self` and never fight over the struct itself.
+#[derive(Clone)]
+struct App {
+    store: Store,
+    private: bool,
+    tabs: Rc<RefCell<Vec<Tab>>>,
+    active: Rc<Cell<usize>>,
+    chrome_view: Rc<RefCell<Option<WebView>>>,
+    content_view: Rc<RefCell<Option<WebView>>>,
+    chrome_controller: Rc<RefCell<Option<Controller>>>,
+    content_controller: Rc<RefCell<Option<Controller>>>,
+    window: Rc<Cell<Option<Hwnd>>>,
+    chrome_hwnd: Rc<Cell<Option<Hwnd>>>,
+    content_hwnd: Rc<Cell<Option<Hwnd>>>,
+    size: Rc<Cell<(i32, i32)>>,
+    url: Rc<RefCell<String>>,
+    title: Rc<RefCell<String>>,
+    protection: Rc<Cell<bool>>,
+    safe_view: Rc<Cell<bool>>,
+    restore_session: Rc<Cell<bool>>,
+    bookmarks_bar: Rc<Cell<bool>>,
+    autosave: Rc<Cell<bool>>,
+    language: Rc<Cell<UiLanguage>>,
+    engine: Rc<RefCell<String>>,
+    history: Rc<RefCell<History>>,
+    bookmarks: Rc<RefCell<Vec<String>>>,
+    downloads: Rc<RefCell<Vec<DownloadItem>>>,
+}
+
+/// Unix epoch seconds as a string.
+fn now_timestamp() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs().to_string())
+        .unwrap_or_default()
+}
+
+/// Root directory for Open Kitten data (`OPEN_KITTEN_DATA_DIR` overrides it).
+fn data_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("OPEN_KITTEN_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_owned());
+    PathBuf::from(base).join("Open Kitten")
+}
+
+/// The user's Downloads folder, falling back to the profile directory.
+fn download_dir() -> PathBuf {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let downloads = PathBuf::from(profile).join("Downloads");
+        if downloads.is_dir() {
+            return downloads;
+        }
+    }
+    data_dir().join("Downloads")
+}
+
+/// `true` when Ctrl is physically down (WebView2 does not report modifiers).
+fn ctrl_down() -> bool {
+    unsafe { GetAsyncKeyState(VK_CONTROL as i32) < 0 }
+}
+
+/// Short label for a tab before the page reports its title.
+fn display_title(url: &str) -> String {
+    let lower = url.to_ascii_lowercase();
+    for (prefix, label) in [
+        ("kitten://home", "Nouvel onglet"),
+        ("kitten://privacy", "Bouclier"),
+        ("kitten://settings", "Paramètres"),
+        ("kitten://history", "Historique"),
+        ("kitten://downloads", "Téléchargements"),
+        ("kitten://bookmarks", "Favoris"),
+    ] {
+        if lower.starts_with(prefix) {
+            return label.to_owned();
+        }
+    }
+    if let Ok(parsed) = url::Url::parse(url) {
+        if let Some(host) = parsed.host_str() {
+            return host.trim_start_matches("www.").chars().take(30).collect();
+        }
+    }
+    if url.trim().is_empty() {
+        "Nouvel onglet".to_owned()
+    } else {
+        url.chars().take(30).collect()
+    }
+}
+
+/// Native Yes/No dialog for a site permission.
+fn prompt_permission(hwnd: Hwnd, site: &str, permission: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO,
+    };
+    let message: Vec<u16> = format!("{site} souhaite utiliser {permission}. Autoriser ?")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let caption: Vec<u16> = "Permission du site"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let result =
+        unsafe { MessageBoxW(hwnd, message.as_ptr(), caption.as_ptr(), MB_YESNO | MB_ICONQUESTION) };
+    result == IDYES
+}
+
+fn permission_label(kind: PermissionKind) -> &'static str {
+    match kind {
+        PermissionKind::Microphone => "le microphone",
+        PermissionKind::Camera => "la caméra",
+        PermissionKind::Geolocation => "votre position",
+        PermissionKind::Notifications => "les notifications",
+        PermissionKind::ClipboardRead => "le presse-papiers",
+        PermissionKind::MultipleAutomaticDownloads => "plusieurs téléchargements automatiques",
+        PermissionKind::FileReadWrite => "vos fichiers",
+        _ => "une permission sensible",
+    }
+}
+
+impl App {
+    fn chrome_height(&self) -> i32 {
+        chrome::height(self.bookmarks_bar.get())
+    }
+
+    fn active_index(&self) -> usize {
+        let len = self.tabs.borrow().len();
+        if len == 0 {
+            return 0;
+        }
+        self.active.get().min(len - 1)
+    }
+
+    fn set_active_url(&self, url: &str) {
+        *self.url.borrow_mut() = url.to_owned();
+        let index = self.active_index();
+        let mut tabs = self.tabs.borrow_mut();
+        if let Some(tab) = tabs.get_mut(index) {
+            tab.url = url.to_owned();
+            tab.blocked = 0;
+        }
+    }
+
+    fn reset_blocked(&self) {
+        let index = self.active_index();
+        if let Some(tab) = self.tabs.borrow_mut().get_mut(index) {
+            tab.blocked = 0;
+        }
+    }
+
+    fn count_blocked(&self) {
+        let index = self.active_index();
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            if let Some(tab) = tabs.get_mut(index) {
+                tab.blocked = tab.blocked.saturating_add(1);
+            }
+        }
+        self.push();
+    }
+
+    fn state(&self) -> String {
+        let url = self.url.borrow().clone();
+        let bookmarks = self.bookmarks.borrow().clone();
+        let engine = search_engine_name(&self.engine.borrow()).to_owned();
+        let views: Vec<chrome::TabView> = {
+            let tabs = self.tabs.borrow();
+            let active = self.active_index();
+            tabs.iter()
+                .enumerate()
+                .map(|(index, tab)| chrome::TabView {
+                    title: if tab.title.is_empty() {
+                        display_title(&tab.url)
+                    } else {
+                        tab.title.clone()
+                    },
+                    pinned: tab.pinned,
+                    active: index == active,
+                })
+                .collect()
+        };
+        let blocked = self
+            .tabs
+            .borrow()
+            .get(self.active_index())
+            .map(|tab| tab.blocked)
+            .unwrap_or(0);
+        chrome::state_json(&chrome::ChromeState {
+            tabs: &views,
+            url: &url,
+            bookmarked: bookmarks.iter().any(|bookmark| *bookmark == url),
+            protection: self.protection.get(),
+            blocked,
+            bookmarks: &bookmarks,
+            safe_view: self.safe_view.get(),
+            engine: &engine,
+            private: self.private,
+            downloads: self.downloads.borrow().len(),
+        })
+    }
+
+    fn push(&self) {
+        let state = self.state();
+        if let Some(view) = self.chrome_view.borrow().as_ref() {
+            let _ = view.post_web_message_as_string(&state);
+        }
+    }
+
+    fn push_message(&self, message: serde_json::Value) {
+        if let Some(view) = self.chrome_view.borrow().as_ref() {
+            let _ = view.post_web_message_as_string(&message.to_string());
+        }
+    }
+
+    fn settings_of(&self) -> Option<windows_webview::Settings> {
+        self.content_view
+            .borrow()
+            .as_ref()
+            .and_then(|view| view.settings().ok())
+    }
+
+    fn set_scripts(&self, enabled: bool) {
+        if let Some(settings) = self.settings_of() {
+            let _ = settings.set_script_enabled(enabled);
+        }
+    }
+
+    fn apply_autosave(&self) {
+        if let Some(settings) = self.settings_of() {
+            let enabled = self.autosave.get();
+            let _ = settings.set_password_autosave_enabled(enabled);
+            let _ = settings.set_general_autofill_enabled(enabled);
+        }
+    }
+
+    fn layout(&self) {
+        let (width, height) = self.size.get();
+        let chrome_height = self.chrome_height();
+        if let Some(hwnd) = self.chrome_hwnd.get() {
+            unsafe {
+                let _ = MoveWindow(hwnd, 0, 0, width, chrome_height, 1);
+            }
+        }
+        if let Some(hwnd) = self.content_hwnd.get() {
+            unsafe {
+                let _ = MoveWindow(hwnd, 0, chrome_height, width, (height - chrome_height).max(0), 1);
+            }
+        }
+        if let Some(controller) = self.chrome_controller.borrow().as_ref() {
+            let _ = controller.set_bounds(0, 0, width, chrome_height);
+        }
+        if let Some(controller) = self.content_controller.borrow().as_ref() {
+            let _ = controller.set_bounds(0, 0, width, (height - chrome_height).max(0));
+        }
+    }
+
+    fn show(&self, page_url: &str, html: &str) {
+        self.set_active_url(page_url);
+        self.set_scripts(true);
+        if let Some(view) = self.content_view.borrow().as_ref() {
+            let _ = view.navigate_to_string(html);
+        }
+        self.push();
+    }
+
+    fn show_settings(&self) {
+        let html = settings_page(
+            self.language.get(),
+            &self.engine.borrow(),
+            self.safe_view.get(),
+            self.protection.get(),
+            self.restore_session.get(),
+            self.bookmarks_bar.get(),
+            self.autosave.get(),
+        );
+        self.show("kitten://settings", &html);
+    }
+
+    fn show_downloads(&self) {
+        let rows = self.download_rows();
+        let html = downloads::downloads_page(self.language.get(), &rows);
+        self.show("kitten://downloads", &html);
+    }
+
+    fn show_history(&self) {
+        let html = history_page(self.language.get(), &self.history.borrow().entries);
+        self.show("kitten://history", &html);
+    }
+
+    fn show_bookmarks(&self) {
+        let html = bookmarks_page(self.language.get(), &self.bookmarks.borrow());
+        self.show("kitten://bookmarks", &html);
+    }
+
+    fn download_rows(&self) -> Vec<DownloadRow> {
+        self.downloads
+            .borrow()
+            .iter()
+            .map(|item| {
+                let name = Path::new(&item.path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| item.path.clone());
+                let received = item.operation.bytes_received();
+                let total = item.operation.total_bytes_to_receive();
+                let state = if total > 0 {
+                    format!(
+                        "{} / {} · {:?}",
+                        human_size(received),
+                        human_size(total),
+                        item.operation.state()
+                    )
+                } else {
+                    format!("{} · {:?}", human_size(received), item.operation.state())
+                };
+                DownloadRow {
+                    name,
+                    url: item.url.clone(),
+                    state,
+                }
+            })
+            .collect()
+    }
+
+    fn import_bookmarks(&self) {
+        use windows_sys::Win32::UI::Controls::Dialogs::{
+            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        };
+        let filter: Vec<u16> = "Favoris et fichiers texte\0*.html;*.htm;*.txt\0Tous les fichiers\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let title: Vec<u16> = "Importer des favoris"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut file = vec![0u16; 4096];
+        let mut dialog: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        dialog.hwndOwner = self.window.get().unwrap_or(std::ptr::null_mut());
+        dialog.lpstrFilter = filter.as_ptr();
+        dialog.lpstrFile = file.as_mut_ptr();
+        dialog.nMaxFile = file.len() as u32;
+        dialog.lpstrTitle = title.as_ptr();
+        dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
+            return;
+        }
+        let length = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+        let path = String::from_utf16_lossy(&file[..length]);
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let imported = import_bookmarks(&extract_urls(&text));
+        if !imported.is_empty() {
+            self.bookmarks.borrow_mut().extend(imported);
+            self.persist();
+        }
+        self.show_bookmarks();
+    }
+
+    /// Handles a `kitten://` page. Returns `false` when the URL is unknown.
+    fn internal(&self, page: &str) -> bool {
+        let lower = page.trim_end_matches('/').to_ascii_lowercase();
+        let language = self.language.get();
+        if lower == "kitten://home" {
+            let html = home_page(
+                language,
+                self.private,
+                &self.engine.borrow(),
+                "",
+            );
+            self.show("kitten://home", &html);
+            return true;
+        }
+        if lower == "kitten://privacy" {
+            let html = privacy_page(language);
+            self.show("kitten://privacy", &html);
+            return true;
+        }
+        if lower == "kitten://settings" {
+            self.show_settings();
+            return true;
+        }
+        if lower == "kitten://history" {
+            self.show_history();
+            return true;
+        }
+        if lower == "kitten://downloads" {
+            self.show_downloads();
+            return true;
+        }
+        if lower == "kitten://bookmarks" {
+            self.show_bookmarks();
+            return true;
+        }
+        if lower == "kitten://import" {
+            self.import_bookmarks();
+            return true;
+        }
+        if lower == "kitten://action/private" {
+            Self::spawn_private();
+            return true;
+        }
+        if lower == "kitten://action/clearhistory" {
+            self.history.borrow_mut().entries.clear();
+            self.persist();
+            self.show_history();
+            return true;
+        }
+        if let Some(code) = lower.strip_prefix("kitten://lang/") {
+            self.language.set(language_from_code(code));
+            self.persist();
+            self.show_settings();
+            return true;
+        }
+        if let Some(engine) = lower.strip_prefix("kitten://search/") {
+            *self.engine.borrow_mut() = normalized_search_engine(engine);
+            self.persist();
+            self.show_settings();
+            return true;
+        }
+        if let Some(key) = lower.strip_prefix("kitten://toggle/") {
+            match key {
+                "safeview" => self.safe_view.set(!self.safe_view.get()),
+                "strict" => self.protection.set(!self.protection.get()),
+                "restore" => self.restore_session.set(!self.restore_session.get()),
+                "bookmarks" => {
+                    self.bookmarks_bar.set(!self.bookmarks_bar.get());
+                    self.layout();
+                }
+                "autosave" => {
+                    self.autosave.set(!self.autosave.get());
+                    self.apply_autosave();
+                }
+                _ => {}
+            }
+            self.persist();
+            self.show_settings();
+            return true;
+        }
+        false
+    }
+
+    fn start_safe_view(&self, url: &str) {
+        self.set_scripts(true);
+        safeview_async::start(
+            self.content_view.clone(),
+            self.window.get(),
+            url,
+            self.protection.get(),
+            self.language.get(),
+        );
+    }
+
+    /// Navigates the active tab.
+    fn navigate(&self, target: &str) {
+        if target.is_empty() {
+            return;
+        }
+        if self.internal(target) {
+            return;
+        }
+        self.set_active_url(target);
+        if self.safe_view.get() {
+            self.start_safe_view(target);
+        } else if let Some(view) = self.content_view.borrow().as_ref() {
+            let _ = view.navigate(target);
+        }
+        self.push();
+    }
+
+    /// Opens `target` in a new tab and focuses it.
+    fn open_tab(&self, target: &str) {
+        let target = if target.trim().is_empty() {
+            "kitten://home".to_owned()
+        } else {
+            target.to_owned()
+        };
+        self.tabs.borrow_mut().push(Tab {
+            url: target.clone(),
+            title: String::new(),
+            pinned: false,
+            blocked: 0,
+        });
+        let index = self.tabs.borrow().len() - 1;
+        self.active.set(index);
+        *self.url.borrow_mut() = target.clone();
+        self.navigate(&target);
+        self.push();
+    }
+
+    fn close_tab(&self, index: usize) {
+        let len = self.tabs.borrow().len();
+        if index >= len {
+            return;
+        }
+        if len == 1 {
+            self.tabs.borrow_mut()[0] = Tab {
+                url: "kitten://home".to_owned(),
+                title: String::new(),
+                pinned: false,
+                blocked: 0,
+            };
+            self.active.set(0);
+            self.navigate("kitten://home");
+            return;
+        }
+        self.tabs.borrow_mut().remove(index);
+        let new_index = self.active.get().min(self.tabs.borrow().len() - 1);
+        self.active.set(new_index);
+        let url = self.tabs.borrow()[new_index].url.clone();
+        *self.url.borrow_mut() = url.clone();
+        self.navigate(&url);
+        self.persist();
+        self.push();
+    }
+
+    fn switch_tab(&self, index: usize) {
+        if index >= self.tabs.borrow().len() {
+            return;
+        }
+        self.active.set(index);
+        let url = self.tabs.borrow()[index].url.clone();
+        *self.url.borrow_mut() = url.clone();
+        self.navigate(&url);
+        self.push();
+    }
+
+    fn next_tab(&self) {
+        let len = self.tabs.borrow().len();
+        if len > 1 {
+            self.switch_tab((self.active_index() + 1) % len);
+        }
+    }
+
+    fn toggle_pin(&self, index: usize) {
+        let mut tabs = self.tabs.borrow_mut();
+        if index >= tabs.len() {
+            return;
+        }
+        let mut tab = tabs.remove(index);
+        tab.pinned = !tab.pinned;
+        let new_index = if tab.pinned {
+            tabs.insert(0, tab);
+            0
+        } else {
+            let pinned = tabs.iter().filter(|tab| tab.pinned).count();
+            tabs.insert(pinned, tab);
+            pinned
+        };
+        drop(tabs);
+        self.active.set(new_index);
+        self.persist();
+        self.push();
+    }
+
+    fn toggle_bookmark(&self) {
+        let url = self.url.borrow().clone();
+        if !url.starts_with("http") {
+            return;
+        }
+        {
+            let mut bookmarks = self.bookmarks.borrow_mut();
+            match bookmarks.iter().position(|bookmark| *bookmark == url) {
+                Some(index) => {
+                    bookmarks.remove(index);
+                }
+                None => bookmarks.push(url),
+            }
+        }
+        self.persist();
+        self.push();
+    }
+
+    fn session_tabs(&self) -> Vec<SessionTab> {
+        self.tabs
+            .borrow()
+            .iter()
+            .map(|tab| SessionTab {
+                url: tab.url.clone(),
+                pinned: tab.pinned,
+                group: String::new(),
+            })
+            .collect()
+    }
+
+    /// Writes prefs, history, bookmarks and the session (never in private mode).
+    fn persist(&self) {
+        if self.private {
+            return;
+        }
+        let mut prefs = self.store.load_prefs();
+        prefs.language = language_code(self.language.get()).to_owned();
+        prefs.search_engine = self.engine.borrow().clone();
+        prefs.prefer_safe_view = self.safe_view.get();
+        prefs.strict_tracking = self.protection.get();
+        prefs.restore_session = self.restore_session.get();
+        prefs.show_bookmarks_bar = self.bookmarks_bar.get();
+        prefs.password_autosave = self.autosave.get();
+        if let Err(error) = self.store.save_prefs(&prefs) {
+            eprintln!("[store] prefs: {error}");
+        }
+        let _ = self.store.save_history(&self.history.borrow());
+        let _ = self.store.save_bookmarks(&self.bookmarks.borrow());
+        let session = Session::from_tabs(&self.session_tabs(), self.active_index());
+        let _ = self.store.save_session(&session);
+    }
+
+    fn zoom(&self, delta: f64) {
+        if let Some(controller) = self.content_controller.borrow().as_ref() {
+            let factor = (controller.zoom_factor() + delta).clamp(0.25, 5.0);
+            let _ = controller.set_zoom_factor(factor);
+        }
+    }
+
+    fn reset_zoom(&self) {
+        if let Some(controller) = self.content_controller.borrow().as_ref() {
+            let _ = controller.set_zoom_factor(1.0);
+        }
+    }
+
+    fn find(&self, text: &str, backwards: bool) {
+        if text.is_empty() {
+            return;
+        }
+        let Some(view) = self.content_view.borrow().as_ref().cloned() else {
+            return;
+        };
+        let needle = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned());
+        let script = format!("window.find({needle}, false, {backwards}, true, false, false, true)");
+        let app = self.clone();
+        let _ = view.execute_script(&script, move |result| {
+            let found = result
+                .map(|value| value.trim().trim_matches('"') == "true")
+                .unwrap_or(false);
+            app.push_message(serde_json::json!({ "type": "findresult", "found": found }));
+        });
+    }
+
+    fn open_find_bar(&self) {
+        if let Some(view) = self.chrome_view.borrow().as_ref() {
+            let _ = view.execute_script(
+                "window.__kittenOpenFind && window.__kittenOpenFind()",
+                |_| {},
+            );
+        }
+    }
+
+    fn focus_address(&self) {
+        if let Some(view) = self.chrome_view.borrow().as_ref() {
+            let _ = view.execute_script(
+                "(function(){var u=document.getElementById('url');u.focus();u.select()})()",
+                |_| {},
+            );
+        }
+    }
+
+    fn reload(&self) {
+        self.reset_blocked();
+        if self.safe_view.get() {
+            let url = self.url.borrow().clone();
+            if url.starts_with("http") {
+                self.start_safe_view(&url);
+            }
+        } else if let Some(view) = self.content_view.borrow().as_ref() {
+            let _ = view.reload();
+        }
+        self.push();
+    }
+
+    fn go_home(&self) {
+        self.navigate("kitten://home");
+    }
+
+    fn toggle_shields(&self) {
+        self.protection.set(!self.protection.get());
+        self.persist();
+        self.push();
+    }
+
+    fn toggle_safe_view(&self) {
+        self.safe_view.set(!self.safe_view.get());
+        self.persist();
+        let url = self.url.borrow().clone();
+        if url.starts_with("http") {
+            self.navigate(&url);
+        }
+        self.push();
+    }
+
+    fn spawn_private() {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg("--private").spawn();
+        }
+    }
+
+    fn about(&self) {
+        if let Some(hwnd) = self.window.get() {
+            let message: Vec<u16> = "Open Kitten 2.0 — navigateur Rust, interface WebView2.\n\
+                 Aucune télémétrie, aucun compte, aucune synchronisation.\n\
+                 Recherche : Kitten Search par défaut."
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let caption: Vec<u16> = "À propos d'Open Kitten"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe {
+                let _ = windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                    hwnd,
+                    message.as_ptr(),
+                    caption.as_ptr(),
+                    0,
+                );
+            }
+        }
+    }
+
+    /// Handles one command posted by the chrome view.
+    fn command(&self, value: &serde_json::Value) {
+        let command = value.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+        let text = value.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        let backwards = value.get("back").and_then(|v| v.as_bool()).unwrap_or(false);
+        let index = value
+            .get("index")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        match command {
+            "navigate" => {
+                let input = value.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let resolved = resolve_input(input, &self.engine.borrow());
+                self.navigate(&resolved);
+            }
+            "back" => {
+                if let Some(view) = self.content_view.borrow().as_ref() {
+                    let _ = view.go_back();
+                }
+            }
+            "forward" => {
+                if let Some(view) = self.content_view.borrow().as_ref() {
+                    let _ = view.go_forward();
+                }
+            }
+            "reload" => self.reload(),
+            "home" => self.go_home(),
+            "newtab" => self.open_tab("kitten://home"),
+            "closetab" => self.close_tab(index),
+            "switchtab" => self.switch_tab(index),
+            "pintab" => self.toggle_pin(index),
+            "star" => self.toggle_bookmark(),
+            "shield" => {
+                self.toggle_shields();
+                self.show_history_or_refresh_shields();
+            }
+            "openbookmark" => {
+                let url = value.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                self.navigate(url);
+            }
+            "openbookmarknew" => {
+                let url = value.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                self.open_tab(url);
+            }
+            "find" => self.find(text, backwards),
+            "findclose" => self.set_scripts(true),
+            "menu" => {
+                let action = value.get("action").and_then(|v| v.as_str()).unwrap_or("");
+                match action {
+                    "newtab" => self.open_tab("kitten://home"),
+                    "private" => Self::spawn_private(),
+                    "history" => self.show_history(),
+                    "downloads" => self.show_downloads(),
+                    "bookmarks" => self.show_bookmarks(),
+                    "settings" => self.show_settings(),
+                    "import" => self.import_bookmarks(),
+                    "about" => self.about(),
+                    "quit" => quit(),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Re-renders the shields page after a toggle.
+    fn show_history_or_refresh_shields(&self) {
+        let url = self.url.borrow().clone();
+        if url.starts_with("kitten://privacy") {
+            let html = privacy_page(self.language.get());
+            self.show("kitten://privacy", &html);
+        }
+    }
+}
+
+/// Registers a child-window class for hosting WebView2.
+fn register_child_class(parent: Hwnd) -> Vec<u16> {
+    use windows_sys::Win32::Graphics::Gdi::CreateSolidBrush;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DefWindowProcW, GetWindowLongPtrW, RegisterClassW, GWLP_HINSTANCE, WNDCLASSW,
+    };
+    let name: Vec<u16> = "OpenKittenView"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let instance = GetWindowLongPtrW(parent, GWLP_HINSTANCE);
+        let mut class: WNDCLASSW = std::mem::zeroed();
+        class.lpfnWndProc = Some(DefWindowProcW);
+        class.hInstance = instance as *mut core::ffi::c_void;
+        class.lpszClassName = name.as_ptr();
+        class.hbrBackground = CreateSolidBrush(0x00241d1b);
+        RegisterClassW(&class);
+    }
+    name
+}
+
+fn create_child(parent: Hwnd, class: &[u16], x: i32, y: i32, width: i32, height: i32) -> Hwnd {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
+    };
+    unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+            x,
+            y,
+            width,
+            height,
+            parent,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    }
+}
+
+fn restore_tabs(store: &Store, prefs: &kitten_shell::Preferences, private: bool) -> Vec<Tab> {
+    let home = Tab {
+        url: "kitten://home".to_owned(),
+        title: String::new(),
+        pinned: false,
+        blocked: 0,
+    };
+    if private || !prefs.restore_session {
+        return vec![home];
+    }
+    let restored: Vec<Tab> = store
+        .load_session()
+        .restored_tabs()
+        .into_iter()
+        .filter(|tab| !tab.url.trim().is_empty())
+        .map(|tab| Tab {
+            title: String::new(),
+            url: tab.url,
+            pinned: tab.pinned,
+            blocked: 0,
+        })
+        .collect();
+    if restored.is_empty() {
+        vec![home]
+    } else {
+        restored
+    }
+}
+
+fn main() -> windows_webview::Result<()> {
+    let arguments: Vec<String> = std::env::args().collect();
+    if arguments.iter().any(|argument| argument == "--self-test") {
+        std::process::exit(selfcheck::run());
+    }
+    let ui_smoke = arguments.iter().any(|argument| argument == "--ui-smoke-test");
+    let private_smoke = arguments
+        .iter()
+        .any(|argument| argument == "--private-smoke-test");
+    let private = private_smoke || arguments.iter().any(|argument| argument == "--private");
+    let smoke = ui_smoke || private_smoke;
+
+    let profile_dir = data_dir().join("Default");
+    let store = Store::open(&profile_dir);
+    let prefs = store.load_prefs();
+    let tabs = restore_tabs(&store, &prefs, private);
+    let active = store.load_session().active_index(tabs.len());
+
+    let app = App {
+        store: store.clone(),
+        private,
+        tabs: Rc::new(RefCell::new(tabs)),
+        active: Rc::new(Cell::new(active)),
+        chrome_view: Rc::new(RefCell::new(None)),
+        content_view: Rc::new(RefCell::new(None)),
+        chrome_controller: Rc::new(RefCell::new(None)),
+        content_controller: Rc::new(RefCell::new(None)),
+        window: Rc::new(Cell::new(None)),
+        chrome_hwnd: Rc::new(Cell::new(None)),
+        content_hwnd: Rc::new(Cell::new(None)),
+        size: Rc::new(Cell::new((1200, 800))),
+        url: Rc::new(RefCell::new(
+            app_url(&store, &prefs, private),
+        )),
+        title: Rc::new(RefCell::new("Open Kitten".to_owned())),
+        protection: Rc::new(Cell::new(prefs.strict_tracking)),
+        safe_view: Rc::new(Cell::new(prefs.prefer_safe_view)),
+        restore_session: Rc::new(Cell::new(prefs.restore_session)),
+        bookmarks_bar: Rc::new(Cell::new(prefs.show_bookmarks_bar)),
+        autosave: Rc::new(Cell::new(prefs.password_autosave)),
+        language: Rc::new(Cell::new(language_from_code(&prefs.language))),
+        engine: Rc::new(RefCell::new(normalized_search_engine(&prefs.search_engine))),
+        history: Rc::new(RefCell::new(store.load_history())),
+        bookmarks: Rc::new(RefCell::new(store.load_bookmarks())),
+        downloads: Rc::new(RefCell::new(Vec::new())),
+    };
+
+    let chrome_height = app.chrome_height();
+    let window = Window::new("Open Kitten")
+        .size(1200, 800)
+        .on_resize({
+            let app = app.clone();
+            move |width, height| {
+                app.size.set((width, height));
+                app.layout();
+            }
+        })
+        .create()?;
+
+    let window_hwnd = window.hwnd();
+    app.window.set(Some(window_hwnd));
+    {
+        let (width, height) = window.client_size();
+        app.size.set((width, height));
+        let class = register_child_class(window_hwnd);
+        app.chrome_hwnd
+            .set(Some(create_child(window_hwnd, &class, 0, 0, width, chrome_height)));
+        app.content_hwnd.set(Some(create_child(
+            window_hwnd,
+            &class,
+            0,
+            chrome_height,
+            width,
+            (height - chrome_height).max(0),
+        )));
+    }
+
+    let environment = Environment::with_options(
+        &EnvironmentOptions::new()
+            .user_data_folder(profile_dir.to_string_lossy().as_ref())
+            .language(&prefs.language),
+    )?;
+
+    let (width, height) = app.size.get();
+
+    let chrome_controller = unsafe {
+        environment.create_controller_with_options_for_hwnd(
+            app.chrome_hwnd.get().unwrap(),
+            &ControllerOptions::new()
+                .profile_name("OpenKittenChrome")
+                .default_background_color(Color {
+                    r: 0x1b,
+                    g: 0x1d,
+                    b: 0x24,
+                    a: 255,
+                }),
+        )?
+    };
+    let _ = chrome_controller.set_bounds(0, 0, width, chrome_height);
+    let chrome_view = chrome_controller.webview()?;
+    let _ = chrome_view.navigate_to_string(&chrome::html(
+        private,
+        search_engine_name(&app.engine.borrow()),
+    ));
+
+    let content_controller = unsafe {
+        environment.create_controller_with_options_for_hwnd(
+            app.content_hwnd.get().unwrap(),
+            &ControllerOptions::new()
+                .profile_name("OpenKittenContent")
+                .in_private_mode(private)
+                .default_background_color(Color {
+                    r: 0x10,
+                    g: 0x11,
+                    b: 0x16,
+                    a: 255,
+                }),
+        )?
+    };
+    let _ = content_controller.set_bounds(
+        0,
+        0,
+        width,
+        (height - chrome_height).max(0),
+    );
+    let content_view = content_controller.webview()?;
+    let _ = content_view.settings().map(|settings| {
+        let _ = settings.set_zoom_control_enabled(true);
+        let _ = settings.set_password_autosave_enabled(app.autosave.get());
+        let _ = settings.set_general_autofill_enabled(app.autosave.get());
+    });
+
+    *app.chrome_view.borrow_mut() = Some(chrome_view.clone());
+    *app.content_view.borrow_mut() = Some(content_view.clone());
+
+    let mut registrations = Vec::new();
+
+    // Chrome ⇄ Rust bridge.
+    {
+        let app = app.clone();
+        registrations.push(chrome_view.on_web_message_received(
+            move |args: WebMessageReceivedArgs| {
+                let message = args.web_message_as_json();
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) {
+                    app.command(&value);
+                }
+                app.push();
+            },
+        )?);
+    }
+
+    // Navigation policy: shields, HTTPS downgrades and internal pages.
+    {
+        let app = app.clone();
+        registrations.push(content_view.on_navigation_starting(
+            move |args: NavigationStartingArgs| {
+                let target = args.uri();
+                if target.is_empty()
+                    || target.eq_ignore_ascii_case("about:blank")
+                    || target.starts_with("data:text/html")
+                {
+                    return;
+                }
+                let current = app.url.borrow().clone();
+                match evaluate_navigation(
+                    &target,
+                    &current,
+                    args.is_redirected(),
+                    app.protection.get(),
+                ) {
+                    NavigationDecision::Allow => {
+                        app.reset_blocked();
+                        app.set_active_url(&target);
+                        app.history.borrow_mut().record(
+                            &target,
+                            &app.title.borrow(),
+                            &now_timestamp(),
+                        );
+                        if app.safe_view.get() {
+                            let _ = args.set_cancel(true);
+                            app.start_safe_view(&target);
+                        }
+                        app.push();
+                    }
+                    NavigationDecision::Block => {
+                        let _ = args.set_cancel(true);
+                        let html = error_page(
+                            app.language.get(),
+                            "Adresse bloquée par le bouclier Open Kitten.",
+                            &target,
+                        );
+                        app.set_active_url(&target);
+                        if let Some(view) = app.content_view.borrow().as_ref() {
+                            let _ = view.navigate_to_string(&html);
+                        }
+                        app.push();
+                    }
+                    NavigationDecision::Internal(page) => {
+                        let _ = args.set_cancel(true);
+                        app.internal(&page);
+                    }
+                }
+            },
+        )?);
+    }
+
+    // Shields: refuse tracker sub-resources and count them per tab.
+    {
+        let app = app.clone();
+        registrations.push(content_view.on_web_resource_requested(
+            "*",
+            move |request: WebResourceRequest| {
+                let uri = request.uri();
+                if app.protection.get() && !evaluate_resource(&uri, true) {
+                    app.count_blocked();
+                    return Some(WebResourceResponse::new(Vec::<u8>::new()).status(204, "No Content"));
+                }
+                None
+            },
+        )?);
+    }
+
+    // Downloads land in the user's Downloads folder, never in a remote bucket.
+    {
+        let app = app.clone();
+        registrations.push(content_view.on_download_starting(
+            move |args: DownloadStartingArgs| {
+                let Ok(operation) = args.download_operation() else {
+                    return;
+                };
+                let directory = download_dir();
+                let name = downloads::safe_file_name(&operation.uri());
+                let path = downloads::unique_path(&directory, &name);
+                let _ = args.set_result_file_path(&path.to_string_lossy());
+                let _ = args.set_handled(true);
+                app.downloads.borrow_mut().push(DownloadItem {
+                    url: operation.uri(),
+                    path: path.to_string_lossy().to_string(),
+                    operation,
+                });
+                if app.url.borrow().starts_with("kitten://downloads") {
+                    app.show_downloads();
+                }
+                app.push();
+            },
+        )?);
+    }
+
+    // Site permissions always ask, and never remember a yes.
+    {
+        let app = app.clone();
+        registrations.push(content_view.on_permission_requested(
+            move |args: PermissionRequestedArgs| {
+                if !args.is_user_initiated() {
+                    let _ = args.set_state(PermissionState::Deny);
+                    return;
+                }
+                let site = url::Url::parse(&args.uri())
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                    .unwrap_or_else(|| args.uri());
+                let allowed = prompt_permission(
+                    app.window.get().unwrap_or(std::ptr::null_mut()),
+                    &site,
+                    permission_label(args.kind()),
+                );
+                let _ = args.set_state(if allowed {
+                    PermissionState::Allow
+                } else {
+                    PermissionState::Deny
+                });
+            },
+        )?);
+    }
+
+    // `target="_blank"` and window.open become new tabs instead of dead clicks.
+    {
+        let app = app.clone();
+        registrations.push(content_view.on_new_window_requested(
+            move |args: NewWindowRequestedArgs| {
+                let target = args.uri();
+                if args.is_user_initiated() || !target.is_empty() {
+                    let _ = args.set_handled(true);
+                    app.open_tab(&target);
+                }
+            },
+        )?);
+    }
+
+    // Document titles feed the tab strip.
+    {
+        let app = app.clone();
+        registrations.push(content_view.on_document_title_changed(move |title: String| {
+            if title.is_empty() {
+                return;
+            }
+            *app.title.borrow_mut() = title.clone();
+            let index = app.active_index();
+            if let Some(tab) = app.tabs.borrow_mut().get_mut(index) {
+                tab.title = title;
+            }
+            app.push();
+        })?);
+    }
+
+    // A crashed renderer reloads the tab instead of showing a blank window.
+    {
+        let app = app.clone();
+        registrations.push(content_view.on_process_failed(move |args| {
+            if args.kind() == ProcessFailedKind::RenderProcessExited {
+                if let Some(view) = app.content_view.borrow().as_ref() {
+                    let _ = view.reload();
+                }
+            }
+        })?);
+    }
+
+    if smoke {
+        registrations.push(content_view.on_navigation_completed(|_| {
+            quit();
+        })?);
+    }
+
+    // Keyboard: only handled combinations, never bare letters.
+    {
+        let app = app.clone();
+        registrations.push(content_controller.on_accelerator_key_pressed(
+            move |args: AcceleratorKeyPressedArgs| {
+                let kind = args.key_event_kind();
+                if kind != KeyEventKind::KeyDown && kind != KeyEventKind::SystemKeyDown {
+                    return;
+                }
+                let key = args.virtual_key();
+                let ctrl = ctrl_down();
+                let handled = match (ctrl, key) {
+                    (false, 0x74) => {
+                        app.reload();
+                        true
+                    }
+                    (false, 0x7B) => {
+                        if let Some(view) = app.content_view.borrow().as_ref() {
+                            let _ = view.open_dev_tools_window();
+                        }
+                        true
+                    }
+                    (false, 0x7A) => {
+                        use windows_sys::Win32::UI::WindowsAndMessaging::{
+                            IsZoomed, ShowWindow, SW_MAXIMIZE, SW_RESTORE,
+                        };
+                        if let Some(hwnd) = app.window.get() {
+                            unsafe {
+                                let maximized = IsZoomed(hwnd) != 0;
+                                let _ = ShowWindow(
+                                    hwnd,
+                                    if maximized { SW_RESTORE } else { SW_MAXIMIZE },
+                                );
+                            }
+                        }
+                        true
+                    }
+                    (true, 0x4C) => {
+                        app.focus_address();
+                        true
+                    }
+                    (true, 0x46) => {
+                        app.open_find_bar();
+                        true
+                    }
+                    (true, 0x54) => {
+                        app.open_tab("kitten://home");
+                        true
+                    }
+                    (true, 0x57) => {
+                        app.close_tab(app.active_index());
+                        true
+                    }
+                    (true, 0x09) => {
+                        app.next_tab();
+                        true
+                    }
+                    (true, 0x4E) => {
+                        App::spawn_private();
+                        true
+                    }
+                    (true, 0x44) => {
+                        app.toggle_bookmark();
+                        true
+                    }
+                    (true, 0x48) => {
+                        app.show_history();
+                        true
+                    }
+                    (true, 0x4A) => {
+                        app.show_downloads();
+                        true
+                    }
+                    (true, 0x45) => {
+                        app.toggle_safe_view();
+                        true
+                    }
+                    (true, 0x50) => {
+                        if let Some(view) = app.content_view.borrow().as_ref() {
+                            let _ = view.execute_script("window.print()", |_| {});
+                        }
+                        true
+                    }
+                    (true, 0x52) => {
+                        app.reload();
+                        true
+                    }
+                    (true, 0xBB) | (true, 0x6B) => {
+                        app.zoom(0.1);
+                        true
+                    }
+                    (true, 0xBD) | (true, 0x6D) => {
+                        app.zoom(-0.1);
+                        true
+                    }
+                    (true, 0x30) => {
+                        app.reset_zoom();
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
+                    let _ = args.set_handled(true);
+                }
+            },
+        )?);
+    }
+
+    *app.chrome_controller.borrow_mut() = Some(chrome_controller);
+    *app.content_controller.borrow_mut() = Some(content_controller);
+    app.layout();
+    app.apply_autosave();
+    app.push();
+
+    // First page: the restored tab, or the Kitten Search home page.
+    let first = app.tabs.borrow()[app.active_index()].url.clone();
+    *app.url.borrow_mut() = first.clone();
+    if !first.starts_with("kitten://") {
+        if let Some(view) = app.content_view.borrow().as_ref() {
+            let _ = view.navigate(&first);
+        }
+    } else {
+        app.internal(&first);
+    }
+    app.push();
+
+    run();
+    drop(registrations);
+    app.persist();
+    Ok(())
+}
+
+/// Initial address for the first tab (private windows never restore state).
+fn app_url(store: &Store, prefs: &kitten_shell::Preferences, private: bool) -> String {
+    let mut tabs = restore_tabs(store, prefs, private);
+    if tabs.is_empty() {
+        return "kitten://home".to_owned();
+    }
+    let index = store.load_session().active_index(tabs.len());
+    tabs.get_mut(index)
+        .map(|tab| tab.url.clone())
+        .unwrap_or_else(|| "kitten://home".to_owned())
+}

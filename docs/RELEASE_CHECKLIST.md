@@ -1,16 +1,36 @@
-# Open Kitten 2.0 native release checklist
+# Open Kitten 2.0 release checklist
 
-- C++20 Release build succeeds with warnings treated as actionable.
-- `ctest` passes the HTML, CSS, URL and layout checks.
-- `cargo test --locked` passes and the Rust library is copied beside the executable.
-- TypeScript strict checking and build pass.
-- The installed folder contains the Qt runtime and starts on a clean Windows VM.
-- `OpenKitten.exe --self-test` confirms that the packaged Rust bridge loads.
-- `OpenKitten.exe --ui-smoke-test` confirms that the Chromium controller starts.
-- Tabs, back/forward, reload, address search, bookmarks and session restore work.
-- HTTPS certificate failures remain visible and HTTP downgrade redirects are blocked.
-- A missing Rust library is reported instead of silently claiming protection.
-- `WebView2Loader.dll` is packaged and the evergreen WebView2 Runtime is detected.
-- No Python, PyQt, QtWebEngine, user profile, cache or old logo draft is packaged.
+## Rust browser (primary)
+
+- `cargo test --manifest-path native/rust/Cargo.toml --workspace --locked` passes.
+- `cargo build --release --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten --locked` succeeds.
+- `open-kitten.exe --self-test` prints `12 of 12 checks passed` and exits 0.
+- `WebView2Loader.dll` is beside the executable and the Evergreen runtime is
+  detected by the self-test.
+- `--ui-smoke-test` and `--private-smoke-test` exit 0 on a machine with a desktop.
+- Manual pass: open two tabs, pin one, switch between them, close one with
+  middle-click.
+- Manual pass: `Ctrl+F` finds text and reports not-found for garbage.
+- Manual pass: a `target="_blank"` link opens a new tab instead of doing nothing.
+- Manual pass: a download lands in `Downloads` and appears on `kitten://downloads`.
+- Manual pass: `Ctrl+N` opens a private window; nothing is written to the profile
+  after closing it.
+- Manual pass: settings toggles (shields, bookmarks bar, session restore, password
+  autosave, language, engine) survive a restart.
+- Manual pass: shields counter increases on a page with a tracking pixel.
+- Manual pass: `Ctrl+E` renders Safe View with JavaScript disabled and the page's
+  scripts do not run.
+- Typing a bare letter in a page must never trigger a shortcut (only Ctrl
+  combinations and function keys are bound).
+
+## Legacy C++/Qt shell (reference only)
+
+- Only required if `packaging/build.ps1` is used: CMake + Qt 6 + MSVC and
+  `ctest` must pass, and the packaged `OpenKitten.exe --self-test` must succeed.
+
+## Release hygiene
+
+- No profile, cache, session or bundled index is packaged.
 - SHA-256 hashes are generated for every packaged file.
-- The x64 installer compiles, installs, passes `--self-test` and uninstalls cleanly.
+- Docs match the shipped Rust shell; nothing listed in `docs/BRAVE_PARITY.md`
+  under "Not implemented yet" is advertised elsewhere.

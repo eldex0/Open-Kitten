@@ -1,39 +1,47 @@
-# Open Kitten and Brave feature parity
+# Open Kitten and Brave: honest feature parity
 
-Open Kitten 2.x is a native C++/Qt browser shell with a Rust security component.
-Kitten Engine combines a Chromium WebView2 backend for normal browsing with the
-restricted, text-first Kitten Safe View.
+Open Kitten 2.0 is an independent Rust browser shell around the Microsoft Edge
+WebView2 engine. It borrows Brave's *interface ideas* — tab strip, shields
+button with a counter, bookmarks bar, private windows — and deliberately leaves
+out everything that phones home.
 
-## Available now
+## Available now (Rust shell)
 
-- Tabs, session restore and reopening the last ten closed tabs
-- Address and search field, navigation history, reload and stop
-- HTTP and HTTPS status indicator
-- Site protection panel with per-tab controls and blocked-resource count
-- Modern Chromium rendering with JavaScript, WebAssembly and media
-- Restricted Safe View with manual redirects and a five MiB limit
-- Page zoom from 50 to 200 percent
-- Add, open and remove bookmarks
-- French and English interface
-- DuckDuckGo, Brave Search and Qwant selection persisted across sessions
-- Privacy dashboard and engine-details page on the protected new tab
-- Private browsing windows, downloads, printing and developer tools
-- Explicit camera, microphone, location, notification, clipboard and file
-  permission prompts
-- New-window links routed to tabs, plus duplicate and bulk-close tab actions
-- Native C++20 UI and engine, with Rust URL and tracking protection
-- Searchable per-profile history and a complete settings dialog
-- Isolated named profiles, WebView2 password saving and strict tracking controls
-- Pinned tabs and lightweight color-coded tab groups
-- Chromium/Firefox bookmark import and portable Open Kitten profile export/import
-- Local unpacked Chromium extension installation
-- Clearing cookies, cache, permissions and site storage per profile
+- Tabs with pinning, middle-click close, `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab`
+- Address and search field, back/forward/reload/home, tab titles from the page
+- Per-tab tracker counter in the shields button, plus a shields page explaining
+  each protection
+- Bookmark add/remove (`Ctrl+D`), bookmarks bar (toggleable), bookmarks page,
+  bookmark import from HTML/text files
+- Searchable local history (`Ctrl+H`), clear-history action
+- Downloads saved to the `Downloads` folder with a session list (`Ctrl+J`)
+- Find in page (`Ctrl+F`) with next/previous
+- Zoom 25–500 % (`Ctrl +`, `Ctrl -`, `Ctrl 0`), print (`Ctrl+P`), dev tools
+  (F12), maximise (F11)
+- Private windows (`Ctrl+N` or the menu) that never persist anything
+- Ten languages for the built-in pages, French/English chrome, full settings page
+- Kitten Safe View: off-thread fetch, static-HTML rewrite, JavaScript disabled
+- Local JSON persistence per profile, full session restore, no telemetry
 
-## Still different from Brave
+## Deliberately different from Brave
 
-Open Kitten now has a maintained Chromium backend, but it is not a fork of the
-Brave source tree. Its extension support is limited to local unpacked extensions,
-and profile export/import is manual rather than a hosted encrypted Sync service.
-Automatic application updates still require a signed release feed. Wallet,
-Rewards, VPN, Talk and Tor are intentionally excluded from this focused build.
-These differences must not be represented as complete Brave parity.
+- **No Brave Rewards, wallet, VPN, Talk or Tor.** Not planned: they need hosted
+  services and accounts.
+- **No ads, no affiliate links, no sponsored images, no "partner" deals.**
+- **No telemetry or crash reporting at all**, not even opt-in.
+- **No extension manager UI.** WebView2 browser extensions are disabled in the
+  environment options instead of half-supported.
+- **No hosted sync.** Profiles are local JSON; export/import helpers exist in
+  code but are not wired to a UI yet.
+- **No updater.** Releases are built from source.
+
+## Not implemented yet (don't claim it)
+
+- One shared rendering view: switching tabs re-navigates, so per-tab scroll and
+  back/forward stacks are lost. Independent renderers per tab are the next
+  structural step.
+- Tab groups, tab search, vertical tabs.
+- Downloads resume/pause UI, download history across sessions.
+- Per-site permission memory (every request asks again — intentional for now).
+- Automatic HTTPS upgrades beyond typing a bare host.
+- Built-in ad-block filter lists (only the fixed tracker-host list is filtered).

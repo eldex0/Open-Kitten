@@ -1,18 +1,35 @@
 # Open Kitten 2.0 release definition
 
-Open Kitten 2.0 is the first dual-engine native release:
+Open Kitten 2.0 is a Rust-native browser for Windows:
 
-1. C++20 and Qt own the browser shell and Kitten Safe View.
-2. WebView2 supplies an evergreen Chromium backend for modern websites.
-3. Rust supplies memory-safe tracking-host and URL-parameter filtering.
-4. TypeScript owns internal WebUI sources.
+1. **`kitten-shell`** owns the browser: Win32 window, two WebView2 views (an HTML
+   chrome strip and the page content), navigation and resource policy, tabs,
+   shields, bookmarks, history, downloads, private windows, settings and JSON
+   persistence.
+2. **WebView2** supplies an evergreen Chromium backend for modern sites.
+3. **`kitten-engine`** parses documents for Kitten Safe View (HTML, CSS, layout
+   primitives, URL policy), and **`kitten-security-core`** filters tracking hosts
+   and parameters. Both are pure Rust libraries with no runtime dependency.
+4. **Kitten Search** is the default search engine; the new-tab page and the
+   settings page surface it, and the endpoint is visible in settings.
 
-The Windows package contains `OpenKitten.exe`, `WebView2Loader.dll`, the Qt
-runtime, the Rust security library and application assets. User profiles and
-caches are created only after launch and are never included in release archives.
+Release contents: `OpenKitten.exe`, `WebView2Loader.dll`, and (for the legacy
+Qt build only) the Qt runtime. User profiles, caches and sessions are never
+packaged — they are created on first launch under
+`%LOCALAPPDATA%\Open Kitten\Default`.
 
-The version includes tabs, sessions, bookmarks, private windows, downloads,
-printing, find-in-page, developer tools, zoom and Kitten Safe View. The desktop
-shell uses a compact dark tab strip, unified navigation controls, bookmark bar,
-privacy indicator and a Chromium-rendered new-tab page. It does not claim that
-Brave-specific hosted services are reimplemented.
+No telemetry, no analytics, no account and no remote sync exist in this
+codebase. The search endpoint and the tracker lists are the only built-in
+destinations, both documented in settings and on `kitten://privacy`.
+
+## Scope of 2.0
+
+Shipped: tabs with pinning, address/search bar, back/forward/reload/home, shields
+with a per-tab counter, find in page, bookmarks with bar and import, searchable
+history, session restore, private windows, downloads list, zoom, print, dev
+tools, ten languages for built-in pages, off-thread Safe View with JavaScript
+disabled, and a full settings page.
+
+Explicitly out of scope for 2.0: hosted services (Rewards, VPN, Talk), extension
+management UI, sync, updater, and independent renderer state per tab (tabs share
+one WebView2 view and re-navigate on switch).

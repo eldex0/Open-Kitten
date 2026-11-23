@@ -15,6 +15,7 @@ SetupIconFile=..\assets\icon.ico
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
+SetupLogging=yes
 UninstallDisplayIcon={app}\OpenKitten.exe
 VersionInfoVersion=2.0.0.0
 VersionInfoProductName=Open Kitten

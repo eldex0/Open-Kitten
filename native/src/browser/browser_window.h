@@ -89,6 +89,7 @@ class BrowserWindow final : public QMainWindow {
   QAction* quit_{nullptr};
   QAction* about_{nullptr};
   QVector<QAction*> language_actions_;
+  QAction* kitten_search_{nullptr};
   QAction* duckduckgo_{nullptr};
   QAction* brave_search_{nullptr};
   QAction* qwant_{nullptr};

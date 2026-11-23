@@ -1,36 +1,47 @@
 # Kitten Engine 2.0 contract
 
-Kitten Engine 2.0 is the official dual-mode Open Kitten engine.
+Kitten Engine 2.0 has one rendering path and one reduced reading path.
 
-## Modern Web mode
+## Modern Web mode (default)
 
-The default path embeds the evergreen Microsoft Edge WebView2 Chromium runtime.
-It provides modern HTML and CSS, JavaScript, WebAssembly, cookies, Web storage,
-audio, video, forms, printing, downloads and Chromium developer tools. The
-browser owns the surrounding tabs, address bar, session, bookmarks, private
-windows and Rust URL policy.
+The content view embeds the evergreen Microsoft Edge WebView2 Chromium runtime:
+modern HTML/CSS, JavaScript, WebAssembly, cookies, Web storage, media, forms,
+printing, downloads and Chromium developer tools. Open Kitten owns everything
+around it: tabs, address bar, shields, bookmarks, history, downloads, private
+windows, session and the local URL/tracker policy.
 
-## Kitten Safe View
+## Kitten Safe View (`Ctrl+E` or the settings toggle)
 
-Safe View is the independent restricted renderer. Its supported contract is:
+1. The navigation is cancelled and the URL is fetched on a worker thread with a
+   30 s timeout, a 5 MiB body cap, a 10-redirect budget and an HTTPS→HTTP
+   downgrade refusal.
+2. `kitten-engine` parses the document (bounded to 50 000 nodes and depth 256)
+   and strips tracking parameters through `kitten-security-core`.
+3. `reader_html` re-emits only reader-safe markup: headings, paragraphs, lists,
+   quotes, code blocks, tables and links. `<script>`, `<style>`, `<iframe>`,
+   `<object>`, `<svg>` and remote images are dropped; `javascript:` links
+   degrade to text; images become alternative text; relative links are resolved
+   against the final URL.
+4. JavaScript is disabled in the WebView2 settings before the static document is
+   rendered, so the page cannot run anything even if markup slipped through.
 
-- HTTP and HTTPS documents up to 5 MiB
-- no downgrade redirect from HTTPS to HTTP
-- tolerant HTML parsing with hidden script/style/head content
-- named and numeric HTML entity decoding with bounded tree depth and node count
-- inline CSS with tag, class, ID and compound selectors such as `p.note.active`
-- inherited color, font size, font weights, italic and underline styles
-- `display: none` and `visibility: hidden` content suppression
-- block layout, headings, paragraphs, lists, links and image alternative text
-- native font measurement and painting through Qt
-- safe relative-link resolution including query, fragment and `..` segments
-- tabs, independent history, reload/stop, home, bookmarks and session restore
-- tracking-query cleanup supplied by the Rust security core
-- a browser-facing protection panel with per-page blocked-resource counts
-- no remote JavaScript, WebAssembly, cookies or Web storage in Safe View
+`kitten-engine`'s CSS parser and layout modules are still covered by tests but
+are not used by the shipped reader, which emits HTML instead of painting
+fragments. They remain available for a future native renderer; do not describe
+Safe View as a custom paint stack.
 
-The last item is the Safe View security boundary. Modern Web mode executes
-scripts inside the Chromium process sandbox supplied by the WebView2 runtime.
+## Boundary
+
+Safe View is a reduced reading mode, not a security boundary: it runs in the
+same browser process and relies on the re-emitter never producing active
+content plus JavaScript being switched off. Modern Web mode inherits Chromium's
+multiprocess sandbox and the WebView2 update cadence.
+
+## Strict mode
+
+Shields block requests to known tracking hosts before they leave the browser and
+refuse HTTPS→HTTP redirects. Strict mode is on by default; the shields button
+turns it off for the session and the choice is persisted.
 
 ## Version policy
 

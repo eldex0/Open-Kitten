@@ -14,6 +14,8 @@ Interface (HTML/CSS chrome rendered in its own WebView2 view):
 
 - Brave-style dark tab strip with pinned tabs (right-click a tab to pin),
   middle-click to close, `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab`.
+- **One WebView2 renderer per tab**: switching tabs keeps each page's scroll
+  position, form state and back/forward history.
 - Toolbar: back, forward, reload, home, address + search field, bookmark star,
   find, downloads, menu.
 - **Shields** button with a per-tab counter of blocked tracker requests.
@@ -44,10 +46,8 @@ Behaviour:
 
 ## Known limitations (read before using it as a daily driver)
 
-- **One rendering view is shared by all tabs.** Switching tabs re-navigates the
-  shared WebView2 view, so scroll position and per-tab back/forward history are
-  not preserved yet. Tabs, pinning, titles and URLs are real; independent
-  renderer state per tab is not.
+- No tab drag-reordering, tab search, tab groups or vertical tabs.
+- Each tab keeps its own Chromium renderer, so memory grows with open tabs.
 - There is no updater and no signed release feed; build from source.
 - No extension manager UI (WebView2 extensions are disabled intentionally).
 - Kitten Safe View is a reduced reading mode, not a security boundary; see

@@ -95,16 +95,27 @@ mod tests {
             NavigationDecision::Block
         );
         assert_eq!(
-            evaluate_navigation("http://example.org/", "https://secure.example/", false, true),
+            evaluate_navigation(
+                "http://example.org/",
+                "https://secure.example/",
+                false,
+                true
+            ),
             NavigationDecision::Allow
         );
     }
 
     #[test]
     fn resources_are_filtered_by_host() {
-        assert!(!evaluate_resource("https://google-analytics.com/a.js", true));
+        assert!(!evaluate_resource(
+            "https://google-analytics.com/a.js",
+            true
+        ));
         assert!(evaluate_resource("https://example.org/a.js", true));
-        assert!(evaluate_resource("https://google-analytics.com/a.js", false));
+        assert!(evaluate_resource(
+            "https://google-analytics.com/a.js",
+            false
+        ));
         assert!(evaluate_resource("data:text/plain,hi", true));
     }
 }

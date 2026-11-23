@@ -64,8 +64,12 @@ pub fn pure_checks() -> Vec<Check> {
             == RedirectDecision::Block
             && evaluate_redirect("https://a.example/", "https://b.example/", 0, true)
                 == RedirectDecision::Follow
-            && evaluate_redirect("https://a.example/", "https://b.example/", MAX_REDIRECTS, true)
-                == RedirectDecision::TooMany,
+            && evaluate_redirect(
+                "https://a.example/",
+                "https://b.example/",
+                MAX_REDIRECTS,
+                true,
+            ) == RedirectDecision::TooMany,
         "https→http blocked, https→https followed, redirect budget enforced",
     ));
 
@@ -136,7 +140,11 @@ fn webview2_runtime_dirs() -> Vec<PathBuf> {
     }
     roots
         .into_iter()
-        .map(|root| root.join("Microsoft").join("EdgeWebView").join("Application"))
+        .map(|root| {
+            root.join("Microsoft")
+                .join("EdgeWebView")
+                .join("Application")
+        })
         .collect()
 }
 
@@ -198,7 +206,9 @@ fn store_round_trip() -> Check {
     prefs.language = "en".to_owned();
     prefs.strict_tracking = true;
     let wrote = store.save_prefs(&prefs).is_ok()
-        && store.save_bookmarks(&["https://example.org/".to_owned()]).is_ok();
+        && store
+            .save_bookmarks(&["https://example.org/".to_owned()])
+            .is_ok();
     let reloaded = store.load_prefs() == prefs
         && store.load_bookmarks() == vec!["https://example.org/".to_owned()];
     let _ = std::fs::remove_dir_all(&directory);

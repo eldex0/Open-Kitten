@@ -104,9 +104,9 @@ fn render_node(node: &Node, base: &str, output: &mut String) {
                 }
                 "hr" => output.push_str("<hr>"),
                 // Block containers and table structure pass through as blocks.
-                "div" | "section" | "article" | "header" | "footer" | "main" | "nav"
-                | "aside" | "body" | "html" | "table" | "thead" | "tbody" | "tr" | "td"
-                | "th" | "form" | "figure" | "figcaption" => {
+                "div" | "section" | "article" | "header" | "footer" | "main" | "nav" | "aside"
+                | "body" | "html" | "table" | "thead" | "tbody" | "tr" | "td" | "th" | "form"
+                | "figure" | "figcaption" => {
                     output.push_str(&format!("<{name}>"));
                     render_children(node, base, output);
                     output.push_str(&format!("</{name}>"));

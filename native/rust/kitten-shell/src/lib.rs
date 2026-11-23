@@ -23,6 +23,7 @@ pub mod store;
 pub mod tab;
 pub mod url_input;
 
+pub use downloads::{downloads_page, human_size, safe_file_name, unique_path, DownloadRow};
 pub use fetch::{
     evaluate_redirect, is_supported_content_type, page_too_large, validate_page, FetchError,
     RedirectDecision, MAX_PAGE_BYTES, MAX_REDIRECTS,
@@ -30,10 +31,7 @@ pub use fetch::{
 pub use history::{History, HistoryEntry, MAX_HISTORY_ENTRIES};
 pub use localization::{language_code, language_from_code, language_name, ui_text, UiLanguage};
 pub use net::{fetch_safe_view, resolve_redirect_target};
-pub use pages::{
-    bookmarks_page, error_page, history_page, home_page, privacy_page, settings_page,
-};
-pub use downloads::{downloads_page, human_size, safe_file_name, unique_path, DownloadRow};
+pub use pages::{bookmarks_page, error_page, history_page, home_page, privacy_page, settings_page};
 pub use policy::{evaluate_navigation, evaluate_resource, NavigationDecision};
 pub use prefs::Preferences;
 pub use profile::{

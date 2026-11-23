@@ -302,7 +302,10 @@ mod tests {
         assert_eq!(ui_text(UiLanguage::Spanish, "Fichier", "File"), "Archivo");
         assert_eq!(ui_text(UiLanguage::German, "Fichier", "File"), "Datei");
         // Unknown key falls back to English.
-        assert_eq!(ui_text(UiLanguage::Spanish, "X", "Not catalogued"), "Not catalogued");
+        assert_eq!(
+            ui_text(UiLanguage::Spanish, "X", "Not catalogued"),
+            "Not catalogued"
+        );
     }
 
     #[test]

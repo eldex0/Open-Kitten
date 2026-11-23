@@ -1,9 +1,10 @@
 //! Open Kitten — pure-Rust Win32 + WebView2 browser shell.
 //!
-//! Two WebView2 views share one native window: an HTML "chrome" strip (tabs,
-//! toolbar, shields, bookmarks bar, find bar) and the page content view. The
-//! chrome posts commands as JSON; Rust answers by pushing state back. All
-//! persistence is local JSON in the profile directory — there is no telemetry.
+//! Every tab owns its own WebView2 controller, child window and JavaScript
+//! context, so switching tabs keeps scroll position and back/forward history.
+//! An HTML "chrome" view draws the tab strip, toolbar, shields, bookmarks bar
+//! and find bar, and talks to Rust through JSON messages. Persistence is local
+//! JSON in the profile directory — there is no telemetry.
 
 mod safeview_async;
 
@@ -20,24 +21,38 @@ use kitten_shell::{
     UiLanguage,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
-use windows_sys::Win32::UI::WindowsAndMessaging::MoveWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DestroyWindow, MoveWindow, ShowWindow, SW_HIDE, SW_SHOW,
+};
 use windows_webview::{
     AcceleratorKeyPressedArgs, Color, Controller, ControllerOptions, DownloadOperation,
-    DownloadStartingArgs, Environment, EnvironmentOptions, KeyEventKind, NavigationStartingArgs,
-    NewWindowRequestedArgs, PermissionKind, PermissionRequestedArgs, PermissionState,
-    ProcessFailedKind, WebMessageReceivedArgs, WebResourceRequest, WebResourceResponse, WebView,
+    DownloadStartingArgs, Environment, EnvironmentOptions, EventRegistration, KeyEventKind,
+    NavigationStartingArgs, NewWindowRequestedArgs, PermissionKind, PermissionRequestedArgs,
+    PermissionState, ProcessFailedKind, WebMessageReceivedArgs, WebResourceRequest,
+    WebResourceResponse, WebView,
 };
 use windows_window::{quit, run, Window};
 
 type Hwnd = *mut core::ffi::c_void;
 
-/// One tab.
-#[derive(Clone)]
+/// A tab's browsing state. Its renderer lives in [`TabView`], keyed by `id`.
+#[derive(Clone, Debug)]
 struct Tab {
+    id: usize,
     url: String,
     title: String,
     pinned: bool,
     blocked: u32,
+}
+
+/// One per-tab renderer: child window, controller, view and event registrations.
+struct TabView {
+    tab_id: usize,
+    hwnd: Hwnd,
+    controller: Controller,
+    view: WebView,
+    loaded: bool,
+    _registrations: Vec<EventRegistration>,
 }
 
 /// One download started in this session.
@@ -48,21 +63,23 @@ struct DownloadItem {
     operation: DownloadOperation,
 }
 
-/// Shared browser state. Every field is interior-mutable so event handlers can
-/// take `&self` and never fight over the struct itself.
+/// Shared browser state. Interior mutability everywhere so handlers take `&self`.
 #[derive(Clone)]
 struct App {
     store: Store,
     private: bool,
+    smoke: bool,
     tabs: Rc<RefCell<Vec<Tab>>>,
+    views: Rc<RefCell<Vec<TabView>>>,
+    next_id: Rc<Cell<usize>>,
     active: Rc<Cell<usize>>,
+    environment: Rc<RefCell<Option<Environment>>>,
     chrome_view: Rc<RefCell<Option<WebView>>>,
     content_view: Rc<RefCell<Option<WebView>>>,
     chrome_controller: Rc<RefCell<Option<Controller>>>,
-    content_controller: Rc<RefCell<Option<Controller>>>,
     window: Rc<Cell<Option<Hwnd>>>,
     chrome_hwnd: Rc<Cell<Option<Hwnd>>>,
-    content_hwnd: Rc<Cell<Option<Hwnd>>>,
+    class: Rc<RefCell<Vec<u16>>>,
     size: Rc<Cell<(i32, i32)>>,
     url: Rc<RefCell<String>>,
     title: Rc<RefCell<String>>,
@@ -151,8 +168,14 @@ fn prompt_permission(hwnd: Hwnd, site: &str, permission: &str) -> bool {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let result =
-        unsafe { MessageBoxW(hwnd, message.as_ptr(), caption.as_ptr(), MB_YESNO | MB_ICONQUESTION) };
+    let result = unsafe {
+        MessageBoxW(
+            hwnd,
+            message.as_ptr(),
+            caption.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION,
+        )
+    };
     result == IDYES
 }
 
@@ -169,6 +192,50 @@ fn permission_label(kind: PermissionKind) -> &'static str {
     }
 }
 
+/// Registers the child-window class used by the chrome strip and every tab.
+fn register_child_class(parent: Hwnd) -> Vec<u16> {
+    use windows_sys::Win32::Graphics::Gdi::CreateSolidBrush;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DefWindowProcW, GetWindowLongPtrW, RegisterClassW, GWLP_HINSTANCE, WNDCLASSW,
+    };
+    let name: Vec<u16> = "OpenKittenView"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let instance = GetWindowLongPtrW(parent, GWLP_HINSTANCE);
+        let mut class: WNDCLASSW = std::mem::zeroed();
+        class.lpfnWndProc = Some(DefWindowProcW);
+        class.hInstance = instance as *mut core::ffi::c_void;
+        class.lpszClassName = name.as_ptr();
+        class.hbrBackground = CreateSolidBrush(0x00161a10);
+        RegisterClassW(&class);
+    }
+    name
+}
+
+fn create_child(parent: Hwnd, class: &[u16], x: i32, y: i32, width: i32, height: i32) -> Hwnd {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    };
+    unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+            x,
+            y,
+            width,
+            height,
+            parent,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    }
+}
+
 impl App {
     fn chrome_height(&self) -> i32 {
         chrome::height(self.bookmarks_bar.get())
@@ -182,58 +249,92 @@ impl App {
         self.active.get().min(len - 1)
     }
 
-    fn set_active_url(&self, url: &str) {
-        *self.url.borrow_mut() = url.to_owned();
-        let index = self.active_index();
-        let mut tabs = self.tabs.borrow_mut();
-        if let Some(tab) = tabs.get_mut(index) {
-            tab.url = url.to_owned();
-            tab.blocked = 0;
-        }
+    fn active_tab_id(&self) -> usize {
+        self.tabs
+            .borrow()
+            .get(self.active_index())
+            .map(|tab| tab.id)
+            .unwrap_or(0)
     }
 
-    fn reset_blocked(&self) {
-        let index = self.active_index();
-        if let Some(tab) = self.tabs.borrow_mut().get_mut(index) {
-            tab.blocked = 0;
-        }
+    fn tab(&self, id: usize) -> Option<Tab> {
+        self.tabs.borrow().iter().find(|tab| tab.id == id).cloned()
     }
 
-    fn count_blocked(&self) {
-        let index = self.active_index();
+    fn view_index(&self, tab_id: usize) -> Option<usize> {
+        self.views
+            .borrow()
+            .iter()
+            .position(|view| view.tab_id == tab_id)
+    }
+
+    fn view_for(&self, tab_id: usize) -> Option<WebView> {
+        let index = self.view_index(tab_id)?;
+        self.views.borrow().get(index).map(|view| view.view.clone())
+    }
+
+    fn set_tab_url(&self, id: usize, url: &str) {
         {
             let mut tabs = self.tabs.borrow_mut();
-            if let Some(tab) = tabs.get_mut(index) {
+            if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.url = url.to_owned();
+                tab.blocked = 0;
+            }
+        }
+        if id == self.active_tab_id() {
+            *self.url.borrow_mut() = url.to_owned();
+        }
+    }
+
+    fn set_tab_title(&self, id: usize, title: &str) {
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.title = title.to_owned();
+            }
+        }
+        if id == self.active_tab_id() {
+            *self.title.borrow_mut() = title.to_owned();
+            self.push();
+        }
+    }
+
+    fn count_blocked(&self, id: usize) {
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
                 tab.blocked = tab.blocked.saturating_add(1);
             }
         }
-        self.push();
+        if id == self.active_tab_id() {
+            self.push();
+        }
     }
 
     fn state(&self) -> String {
         let url = self.url.borrow().clone();
         let bookmarks = self.bookmarks.borrow().clone();
         let engine = search_engine_name(&self.engine.borrow()).to_owned();
+        let active_id = self.active_tab_id();
         let views: Vec<chrome::TabView> = {
             let tabs = self.tabs.borrow();
-            let active = self.active_index();
             tabs.iter()
-                .enumerate()
-                .map(|(index, tab)| chrome::TabView {
+                .map(|tab| chrome::TabView {
                     title: if tab.title.is_empty() {
                         display_title(&tab.url)
                     } else {
                         tab.title.clone()
                     },
                     pinned: tab.pinned,
-                    active: index == active,
+                    active: tab.id == active_id,
                 })
                 .collect()
         };
         let blocked = self
             .tabs
             .borrow()
-            .get(self.active_index())
+            .iter()
+            .find(|tab| tab.id == active_id)
             .map(|tab| tab.blocked)
             .unwrap_or(0);
         chrome::state_json(&chrome::ChromeState {
@@ -284,33 +385,157 @@ impl App {
         }
     }
 
+    /// Creates the renderer for `tab_id` when the tab has none.
+    fn ensure_view(&self, tab_id: usize) -> bool {
+        if self.view_index(tab_id).is_some() {
+            return true;
+        }
+        let environment_slot = self.environment.borrow();
+        let Some(environment) = environment_slot.as_ref() else {
+            return false;
+        };
+        let Some(parent) = self.window.get() else {
+            return false;
+        };
+        let class = self.class.borrow().clone();
+        let (width, height) = self.size.get();
+        let chrome_height = self.chrome_height();
+        let content_height = (height - chrome_height).max(0);
+        let hwnd = create_child(parent, &class, 0, chrome_height, width, content_height);
+        if hwnd.is_null() {
+            return false;
+        }
+        let controller = unsafe {
+            environment.create_controller_with_options_for_hwnd(
+                hwnd,
+                &ControllerOptions::new()
+                    .profile_name("OpenKittenContent")
+                    .in_private_mode(self.private)
+                    .default_background_color(Color {
+                        r: 0x10,
+                        g: 0x11,
+                        b: 0x16,
+                        a: 255,
+                    }),
+            )
+        };
+        let Ok(controller) = controller else {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return false;
+        };
+        let Ok(view) = controller.webview() else {
+            let _ = controller.close();
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return false;
+        };
+        let _ = controller.set_bounds(0, 0, width, content_height);
+        let registrations = install_tab_handlers(self, tab_id, &view, &controller);
+        self.views.borrow_mut().push(TabView {
+            tab_id,
+            hwnd,
+            controller,
+            view,
+            loaded: false,
+            _registrations: registrations,
+        });
+        true
+    }
+
+    /// Loads the active tab's URL into its renderer when it has not been shown.
+    fn load_tab(&self, tab_id: usize) {
+        let Some(tab) = self.tab(tab_id) else {
+            return;
+        };
+        if self
+            .view_index(tab_id)
+            .and_then(|index| self.views.borrow().get(index).map(|view| view.loaded))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        if tab.url.starts_with("kitten://") {
+            self.internal(&tab.url);
+        } else if !tab.url.is_empty() {
+            self.navigate(&tab.url);
+        }
+    }
+
+    fn mark_loaded(&self, tab_id: usize) {
+        if let Some(index) = self.view_index(tab_id) {
+            if let Some(view) = self.views.borrow_mut().get_mut(index) {
+                view.loaded = true;
+            }
+        }
+    }
+
+    /// Shows the active tab's renderer, hides the others and sizes everything.
+    fn activate(&self) {
+        let tab_id = self.active_tab_id();
+        if !self.ensure_view(tab_id) {
+            return;
+        }
+        let (width, height) = self.size.get();
+        let chrome_height = self.chrome_height();
+        let content_height = (height - chrome_height).max(0);
+        let mut active_view = None;
+        {
+            let views = self.views.borrow();
+            for view in views.iter() {
+                let _ = view.controller.set_bounds(0, 0, width, content_height);
+                unsafe {
+                    let _ = MoveWindow(view.hwnd, 0, chrome_height, width, content_height, 1);
+                    let _ = ShowWindow(
+                        view.hwnd,
+                        if view.tab_id == tab_id {
+                            SW_SHOW
+                        } else {
+                            SW_HIDE
+                        },
+                    );
+                }
+                if view.tab_id == tab_id {
+                    active_view = Some(view.view.clone());
+                }
+            }
+        }
+        *self.content_view.borrow_mut() = active_view;
+        self.load_tab(tab_id);
+        self.apply_autosave();
+        self.push();
+    }
+
     fn layout(&self) {
         let (width, height) = self.size.get();
         let chrome_height = self.chrome_height();
+        let content_height = (height - chrome_height).max(0);
         if let Some(hwnd) = self.chrome_hwnd.get() {
             unsafe {
                 let _ = MoveWindow(hwnd, 0, 0, width, chrome_height, 1);
             }
         }
-        if let Some(hwnd) = self.content_hwnd.get() {
-            unsafe {
-                let _ = MoveWindow(hwnd, 0, chrome_height, width, (height - chrome_height).max(0), 1);
-            }
-        }
         if let Some(controller) = self.chrome_controller.borrow().as_ref() {
             let _ = controller.set_bounds(0, 0, width, chrome_height);
         }
-        if let Some(controller) = self.content_controller.borrow().as_ref() {
-            let _ = controller.set_bounds(0, 0, width, (height - chrome_height).max(0));
+        for view in self.views.borrow().iter() {
+            unsafe {
+                let _ = MoveWindow(view.hwnd, 0, chrome_height, width, content_height, 1);
+            }
+            let _ = view.controller.set_bounds(0, 0, width, content_height);
         }
     }
 
     fn show(&self, page_url: &str, html: &str) {
-        self.set_active_url(page_url);
-        self.set_scripts(true);
+        let tab_id = self.active_tab_id();
+        self.set_tab_url(tab_id, page_url);
+        self.mark_loaded(tab_id);
         if let Some(view) = self.content_view.borrow().as_ref() {
             let _ = view.navigate_to_string(html);
         }
+        self.set_scripts(true);
         self.push();
     }
 
@@ -377,9 +602,10 @@ impl App {
         use windows_sys::Win32::UI::Controls::Dialogs::{
             GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
         };
-        let filter: Vec<u16> = "Favoris et fichiers texte\0*.html;*.htm;*.txt\0Tous les fichiers\0*.*\0\0"
-            .encode_utf16()
-            .collect();
+        let filter: Vec<u16> =
+            "Favoris et fichiers texte\0*.html;*.htm;*.txt\0Tous les fichiers\0*.*\0\0"
+                .encode_utf16()
+                .collect();
         let title: Vec<u16> = "Importer des favoris"
             .encode_utf16()
             .chain(std::iter::once(0))
@@ -415,12 +641,7 @@ impl App {
         let lower = page.trim_end_matches('/').to_ascii_lowercase();
         let language = self.language.get();
         if lower == "kitten://home" {
-            let html = home_page(
-                language,
-                self.private,
-                &self.engine.borrow(),
-                "",
-            );
+            let html = home_page(language, self.private, &self.engine.borrow(), "");
             self.show("kitten://home", &html);
             return true;
         }
@@ -493,15 +714,18 @@ impl App {
         false
     }
 
-    fn start_safe_view(&self, url: &str) {
-        self.set_scripts(true);
+    fn start_safe_view(&self, tab_id: usize, url: &str) {
+        let Some(view) = self.view_for(tab_id) else {
+            return;
+        };
         safeview_async::start(
-            self.content_view.clone(),
+            view,
             self.window.get(),
             url,
             self.protection.get(),
             self.language.get(),
         );
+        self.mark_loaded(tab_id);
     }
 
     /// Navigates the active tab.
@@ -509,12 +733,17 @@ impl App {
         if target.is_empty() {
             return;
         }
+        let tab_id = self.active_tab_id();
+        if !self.ensure_view(tab_id) {
+            return;
+        }
         if self.internal(target) {
             return;
         }
-        self.set_active_url(target);
+        self.set_tab_url(tab_id, target);
+        self.mark_loaded(tab_id);
         if self.safe_view.get() {
-            self.start_safe_view(target);
+            self.start_safe_view(tab_id, target);
         } else if let Some(view) = self.content_view.borrow().as_ref() {
             let _ = view.navigate(target);
         }
@@ -528,7 +757,13 @@ impl App {
         } else {
             target.to_owned()
         };
+        let id = {
+            let id = self.next_id.get() + 1;
+            self.next_id.set(id);
+            id
+        };
         self.tabs.borrow_mut().push(Tab {
+            id,
             url: target.clone(),
             title: String::new(),
             pinned: false,
@@ -537,8 +772,27 @@ impl App {
         let index = self.tabs.borrow().len() - 1;
         self.active.set(index);
         *self.url.borrow_mut() = target.clone();
-        self.navigate(&target);
-        self.push();
+        self.activate();
+    }
+
+    fn destroy_view(&self, tab_id: usize) {
+        let Some(index) = self.view_index(tab_id) else {
+            return;
+        };
+        let view = {
+            let mut views = self.views.borrow_mut();
+            if index < views.len() {
+                Some(views.remove(index))
+            } else {
+                None
+            }
+        };
+        if let Some(view) = view {
+            let _ = view.controller.close();
+            unsafe {
+                let _ = DestroyWindow(view.hwnd);
+            }
+        }
     }
 
     fn close_tab(&self, index: usize) {
@@ -546,25 +800,33 @@ impl App {
         if index >= len {
             return;
         }
+        let id = self.tabs.borrow()[index].id;
+        self.destroy_view(id);
         if len == 1 {
+            let new_id = {
+                let id = self.next_id.get() + 1;
+                self.next_id.set(id);
+                id
+            };
             self.tabs.borrow_mut()[0] = Tab {
+                id: new_id,
                 url: "kitten://home".to_owned(),
                 title: String::new(),
                 pinned: false,
                 blocked: 0,
             };
             self.active.set(0);
-            self.navigate("kitten://home");
+            *self.url.borrow_mut() = "kitten://home".to_owned();
+            self.activate();
             return;
         }
         self.tabs.borrow_mut().remove(index);
         let new_index = self.active.get().min(self.tabs.borrow().len() - 1);
         self.active.set(new_index);
         let url = self.tabs.borrow()[new_index].url.clone();
-        *self.url.borrow_mut() = url.clone();
-        self.navigate(&url);
+        *self.url.borrow_mut() = url;
+        self.activate();
         self.persist();
-        self.push();
     }
 
     fn switch_tab(&self, index: usize) {
@@ -573,9 +835,8 @@ impl App {
         }
         self.active.set(index);
         let url = self.tabs.borrow()[index].url.clone();
-        *self.url.borrow_mut() = url.clone();
-        self.navigate(&url);
-        self.push();
+        *self.url.borrow_mut() = url;
+        self.activate();
     }
 
     fn next_tab(&self) {
@@ -586,22 +847,29 @@ impl App {
     }
 
     fn toggle_pin(&self, index: usize) {
-        let mut tabs = self.tabs.borrow_mut();
-        if index >= tabs.len() {
-            return;
+        let active_id = self.active_tab_id();
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            if index >= tabs.len() {
+                return;
+            }
+            let mut tab = tabs.remove(index);
+            tab.pinned = !tab.pinned;
+            if tab.pinned {
+                tabs.insert(0, tab);
+            } else {
+                let pinned = tabs.iter().filter(|tab| tab.pinned).count();
+                tabs.insert(pinned, tab);
+            }
         }
-        let mut tab = tabs.remove(index);
-        tab.pinned = !tab.pinned;
-        let new_index = if tab.pinned {
-            tabs.insert(0, tab);
-            0
-        } else {
-            let pinned = tabs.iter().filter(|tab| tab.pinned).count();
-            tabs.insert(pinned, tab);
-            pinned
-        };
-        drop(tabs);
-        self.active.set(new_index);
+        if let Some(position) = self
+            .tabs
+            .borrow()
+            .iter()
+            .position(|tab| tab.id == active_id)
+        {
+            self.active.set(position);
+        }
         self.persist();
         self.push();
     }
@@ -658,17 +926,28 @@ impl App {
         let _ = self.store.save_session(&session);
     }
 
-    fn zoom(&self, delta: f64) {
-        if let Some(controller) = self.content_controller.borrow().as_ref() {
-            let factor = (controller.zoom_factor() + delta).clamp(0.25, 5.0);
-            let _ = controller.set_zoom_factor(factor);
+    /// Runs `action` against the active tab's controller.
+    fn with_active_controller(&self, action: impl FnOnce(&Controller)) {
+        let tab_id = self.active_tab_id();
+        if let Some(index) = self.view_index(tab_id) {
+            let views = self.views.borrow();
+            if let Some(view) = views.get(index) {
+                action(&view.controller);
+            }
         }
     }
 
+    fn zoom(&self, delta: f64) {
+        self.with_active_controller(|controller| {
+            let factor = (controller.zoom_factor() + delta).clamp(0.25, 5.0);
+            let _ = controller.set_zoom_factor(factor);
+        });
+    }
+
     fn reset_zoom(&self) {
-        if let Some(controller) = self.content_controller.borrow().as_ref() {
+        self.with_active_controller(|controller| {
             let _ = controller.set_zoom_factor(1.0);
-        }
+        });
     }
 
     fn find(&self, text: &str, backwards: bool) {
@@ -708,11 +987,17 @@ impl App {
     }
 
     fn reload(&self) {
-        self.reset_blocked();
+        let tab_id = self.active_tab_id();
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                tab.blocked = 0;
+            }
+        }
         if self.safe_view.get() {
             let url = self.url.borrow().clone();
             if url.starts_with("http") {
-                self.start_safe_view(&url);
+                self.start_safe_view(tab_id, &url);
             }
         } else if let Some(view) = self.content_view.borrow().as_ref() {
             let _ = view.reload();
@@ -748,12 +1033,13 @@ impl App {
 
     fn about(&self) {
         if let Some(hwnd) = self.window.get() {
-            let message: Vec<u16> = "Open Kitten 2.0 — navigateur Rust, interface WebView2.\n\
+            let message: Vec<u16> =
+                "Open Kitten 2.0 — navigateur Rust, un moteur de rendu par onglet.\n\
                  Aucune télémétrie, aucun compte, aucune synchronisation.\n\
                  Recherche : Kitten Search par défaut."
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
             let caption: Vec<u16> = "À propos d'Open Kitten"
                 .encode_utf16()
                 .chain(std::iter::once(0))
@@ -774,10 +1060,7 @@ impl App {
         let command = value.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
         let text = value.get("text").and_then(|v| v.as_str()).unwrap_or("");
         let backwards = value.get("back").and_then(|v| v.as_bool()).unwrap_or(false);
-        let index = value
-            .get("index")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as usize;
+        let index = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         match command {
             "navigate" => {
                 let input = value.get("url").and_then(|v| v.as_str()).unwrap_or("");
@@ -803,7 +1086,11 @@ impl App {
             "star" => self.toggle_bookmark(),
             "shield" => {
                 self.toggle_shields();
-                self.show_history_or_refresh_shields();
+                let url = self.url.borrow().clone();
+                if url.starts_with("kitten://privacy") {
+                    let html = privacy_page(self.language.get());
+                    self.show("kitten://privacy", &html);
+                }
             }
             "openbookmark" => {
                 let url = value.get("url").and_then(|v| v.as_str()).unwrap_or("");
@@ -815,6 +1102,7 @@ impl App {
             }
             "find" => self.find(text, backwards),
             "findclose" => self.set_scripts(true),
+            "ready" => self.push(),
             "menu" => {
                 let action = value.get("action").and_then(|v| v.as_str()).unwrap_or("");
                 match action {
@@ -833,246 +1121,22 @@ impl App {
             _ => {}
         }
     }
-
-    /// Re-renders the shields page after a toggle.
-    fn show_history_or_refresh_shields(&self) {
-        let url = self.url.borrow().clone();
-        if url.starts_with("kitten://privacy") {
-            let html = privacy_page(self.language.get());
-            self.show("kitten://privacy", &html);
-        }
-    }
 }
 
-/// Registers a child-window class for hosting WebView2.
-fn register_child_class(parent: Hwnd) -> Vec<u16> {
-    use windows_sys::Win32::Graphics::Gdi::CreateSolidBrush;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, GetWindowLongPtrW, RegisterClassW, GWLP_HINSTANCE, WNDCLASSW,
-    };
-    let name: Vec<u16> = "OpenKittenView"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    unsafe {
-        let instance = GetWindowLongPtrW(parent, GWLP_HINSTANCE);
-        let mut class: WNDCLASSW = std::mem::zeroed();
-        class.lpfnWndProc = Some(DefWindowProcW);
-        class.hInstance = instance as *mut core::ffi::c_void;
-        class.lpszClassName = name.as_ptr();
-        class.hbrBackground = CreateSolidBrush(0x00241d1b);
-        RegisterClassW(&class);
-    }
-    name
-}
-
-fn create_child(parent: Hwnd, class: &[u16], x: i32, y: i32, width: i32, height: i32) -> Hwnd {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
-    };
-    unsafe {
-        CreateWindowExW(
-            0,
-            class.as_ptr(),
-            std::ptr::null(),
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
-            x,
-            y,
-            width,
-            height,
-            parent,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null(),
-        )
-    }
-}
-
-fn restore_tabs(store: &Store, prefs: &kitten_shell::Preferences, private: bool) -> Vec<Tab> {
-    let home = Tab {
-        url: "kitten://home".to_owned(),
-        title: String::new(),
-        pinned: false,
-        blocked: 0,
-    };
-    if private || !prefs.restore_session {
-        return vec![home];
-    }
-    let restored: Vec<Tab> = store
-        .load_session()
-        .restored_tabs()
-        .into_iter()
-        .filter(|tab| !tab.url.trim().is_empty())
-        .map(|tab| Tab {
-            title: String::new(),
-            url: tab.url,
-            pinned: tab.pinned,
-            blocked: 0,
-        })
-        .collect();
-    if restored.is_empty() {
-        vec![home]
-    } else {
-        restored
-    }
-}
-
-fn main() -> windows_webview::Result<()> {
-    let arguments: Vec<String> = std::env::args().collect();
-    if arguments.iter().any(|argument| argument == "--self-test") {
-        std::process::exit(selfcheck::run());
-    }
-    let ui_smoke = arguments.iter().any(|argument| argument == "--ui-smoke-test");
-    let private_smoke = arguments
-        .iter()
-        .any(|argument| argument == "--private-smoke-test");
-    let private = private_smoke || arguments.iter().any(|argument| argument == "--private");
-    let smoke = ui_smoke || private_smoke;
-
-    let profile_dir = data_dir().join("Default");
-    let store = Store::open(&profile_dir);
-    let prefs = store.load_prefs();
-    let tabs = restore_tabs(&store, &prefs, private);
-    let active = store.load_session().active_index(tabs.len());
-
-    let app = App {
-        store: store.clone(),
-        private,
-        tabs: Rc::new(RefCell::new(tabs)),
-        active: Rc::new(Cell::new(active)),
-        chrome_view: Rc::new(RefCell::new(None)),
-        content_view: Rc::new(RefCell::new(None)),
-        chrome_controller: Rc::new(RefCell::new(None)),
-        content_controller: Rc::new(RefCell::new(None)),
-        window: Rc::new(Cell::new(None)),
-        chrome_hwnd: Rc::new(Cell::new(None)),
-        content_hwnd: Rc::new(Cell::new(None)),
-        size: Rc::new(Cell::new((1200, 800))),
-        url: Rc::new(RefCell::new(
-            app_url(&store, &prefs, private),
-        )),
-        title: Rc::new(RefCell::new("Open Kitten".to_owned())),
-        protection: Rc::new(Cell::new(prefs.strict_tracking)),
-        safe_view: Rc::new(Cell::new(prefs.prefer_safe_view)),
-        restore_session: Rc::new(Cell::new(prefs.restore_session)),
-        bookmarks_bar: Rc::new(Cell::new(prefs.show_bookmarks_bar)),
-        autosave: Rc::new(Cell::new(prefs.password_autosave)),
-        language: Rc::new(Cell::new(language_from_code(&prefs.language))),
-        engine: Rc::new(RefCell::new(normalized_search_engine(&prefs.search_engine))),
-        history: Rc::new(RefCell::new(store.load_history())),
-        bookmarks: Rc::new(RefCell::new(store.load_bookmarks())),
-        downloads: Rc::new(RefCell::new(Vec::new())),
-    };
-
-    let chrome_height = app.chrome_height();
-    let window = Window::new("Open Kitten")
-        .size(1200, 800)
-        .on_resize({
-            let app = app.clone();
-            move |width, height| {
-                app.size.set((width, height));
-                app.layout();
-            }
-        })
-        .create()?;
-
-    let window_hwnd = window.hwnd();
-    app.window.set(Some(window_hwnd));
-    {
-        let (width, height) = window.client_size();
-        app.size.set((width, height));
-        let class = register_child_class(window_hwnd);
-        app.chrome_hwnd
-            .set(Some(create_child(window_hwnd, &class, 0, 0, width, chrome_height)));
-        app.content_hwnd.set(Some(create_child(
-            window_hwnd,
-            &class,
-            0,
-            chrome_height,
-            width,
-            (height - chrome_height).max(0),
-        )));
-    }
-
-    let environment = Environment::with_options(
-        &EnvironmentOptions::new()
-            .user_data_folder(profile_dir.to_string_lossy().as_ref())
-            .language(&prefs.language),
-    )?;
-
-    let (width, height) = app.size.get();
-
-    let chrome_controller = unsafe {
-        environment.create_controller_with_options_for_hwnd(
-            app.chrome_hwnd.get().unwrap(),
-            &ControllerOptions::new()
-                .profile_name("OpenKittenChrome")
-                .default_background_color(Color {
-                    r: 0x1b,
-                    g: 0x1d,
-                    b: 0x24,
-                    a: 255,
-                }),
-        )?
-    };
-    let _ = chrome_controller.set_bounds(0, 0, width, chrome_height);
-    let chrome_view = chrome_controller.webview()?;
-    let _ = chrome_view.navigate_to_string(&chrome::html(
-        private,
-        search_engine_name(&app.engine.borrow()),
-    ));
-
-    let content_controller = unsafe {
-        environment.create_controller_with_options_for_hwnd(
-            app.content_hwnd.get().unwrap(),
-            &ControllerOptions::new()
-                .profile_name("OpenKittenContent")
-                .in_private_mode(private)
-                .default_background_color(Color {
-                    r: 0x10,
-                    g: 0x11,
-                    b: 0x16,
-                    a: 255,
-                }),
-        )?
-    };
-    let _ = content_controller.set_bounds(
-        0,
-        0,
-        width,
-        (height - chrome_height).max(0),
-    );
-    let content_view = content_controller.webview()?;
-    let _ = content_view.settings().map(|settings| {
-        let _ = settings.set_zoom_control_enabled(true);
-        let _ = settings.set_password_autosave_enabled(app.autosave.get());
-        let _ = settings.set_general_autofill_enabled(app.autosave.get());
-    });
-
-    *app.chrome_view.borrow_mut() = Some(chrome_view.clone());
-    *app.content_view.borrow_mut() = Some(content_view.clone());
-
+/// Installs every per-tab event handler on one tab's renderer.
+fn install_tab_handlers(
+    app: &App,
+    tab_id: usize,
+    view: &WebView,
+    controller: &Controller,
+) -> Vec<EventRegistration> {
     let mut registrations = Vec::new();
-
-    // Chrome ⇄ Rust bridge.
-    {
-        let app = app.clone();
-        registrations.push(chrome_view.on_web_message_received(
-            move |args: WebMessageReceivedArgs| {
-                let message = args.web_message_as_json();
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) {
-                    app.command(&value);
-                }
-                app.push();
-            },
-        )?);
-    }
 
     // Navigation policy: shields, HTTPS downgrades and internal pages.
     {
         let app = app.clone();
-        registrations.push(content_view.on_navigation_starting(
-            move |args: NavigationStartingArgs| {
+        if let Ok(registration) =
+            view.on_navigation_starting(move |args: NavigationStartingArgs| {
                 let target = args.uri();
                 if target.is_empty()
                     || target.eq_ignore_ascii_case("about:blank")
@@ -1080,7 +1144,7 @@ fn main() -> windows_webview::Result<()> {
                 {
                     return;
                 }
-                let current = app.url.borrow().clone();
+                let current = app.tab(tab_id).map(|tab| tab.url).unwrap_or_default();
                 match evaluate_navigation(
                     &target,
                     &current,
@@ -1088,8 +1152,7 @@ fn main() -> windows_webview::Result<()> {
                     app.protection.get(),
                 ) {
                     NavigationDecision::Allow => {
-                        app.reset_blocked();
-                        app.set_active_url(&target);
+                        app.set_tab_url(tab_id, &target);
                         app.history.borrow_mut().record(
                             &target,
                             &app.title.borrow(),
@@ -1097,9 +1160,11 @@ fn main() -> windows_webview::Result<()> {
                         );
                         if app.safe_view.get() {
                             let _ = args.set_cancel(true);
-                            app.start_safe_view(&target);
+                            app.start_safe_view(tab_id, &target);
                         }
-                        app.push();
+                        if tab_id == app.active_tab_id() {
+                            app.push();
+                        }
                     }
                     NavigationDecision::Block => {
                         let _ = args.set_cancel(true);
@@ -1108,68 +1173,77 @@ fn main() -> windows_webview::Result<()> {
                             "Adresse bloquée par le bouclier Open Kitten.",
                             &target,
                         );
-                        app.set_active_url(&target);
-                        if let Some(view) = app.content_view.borrow().as_ref() {
-                            let _ = view.navigate_to_string(&html);
+                        app.set_tab_url(tab_id, &target);
+                        if let Some(target_view) = app.view_for(tab_id) {
+                            let _ = target_view.navigate_to_string(&html);
                         }
-                        app.push();
+                        if tab_id == app.active_tab_id() {
+                            app.push();
+                        }
                     }
                     NavigationDecision::Internal(page) => {
                         let _ = args.set_cancel(true);
-                        app.internal(&page);
+                        if tab_id == app.active_tab_id() {
+                            app.internal(&page);
+                        }
                     }
                 }
-            },
-        )?);
+            })
+        {
+            registrations.push(registration);
+        }
     }
 
     // Shields: refuse tracker sub-resources and count them per tab.
     {
         let app = app.clone();
-        registrations.push(content_view.on_web_resource_requested(
-            "*",
-            move |request: WebResourceRequest| {
+        if let Ok(registration) =
+            view.on_web_resource_requested("*", move |request: WebResourceRequest| {
                 let uri = request.uri();
                 if app.protection.get() && !evaluate_resource(&uri, true) {
-                    app.count_blocked();
-                    return Some(WebResourceResponse::new(Vec::<u8>::new()).status(204, "No Content"));
+                    app.count_blocked(tab_id);
+                    return Some(
+                        WebResourceResponse::new(Vec::<u8>::new()).status(204, "No Content"),
+                    );
                 }
                 None
-            },
-        )?);
+            })
+        {
+            registrations.push(registration);
+        }
     }
 
-    // Downloads land in the user's Downloads folder, never in a remote bucket.
+    // Downloads land in the user's Downloads folder.
     {
         let app = app.clone();
-        registrations.push(content_view.on_download_starting(
-            move |args: DownloadStartingArgs| {
-                let Ok(operation) = args.download_operation() else {
-                    return;
-                };
-                let directory = download_dir();
-                let name = downloads::safe_file_name(&operation.uri());
-                let path = downloads::unique_path(&directory, &name);
-                let _ = args.set_result_file_path(&path.to_string_lossy());
-                let _ = args.set_handled(true);
-                app.downloads.borrow_mut().push(DownloadItem {
-                    url: operation.uri(),
-                    path: path.to_string_lossy().to_string(),
-                    operation,
-                });
-                if app.url.borrow().starts_with("kitten://downloads") {
-                    app.show_downloads();
-                }
-                app.push();
-            },
-        )?);
+        if let Ok(registration) = view.on_download_starting(move |args: DownloadStartingArgs| {
+            let Ok(operation) = args.download_operation() else {
+                return;
+            };
+            let directory = download_dir();
+            let name = downloads::safe_file_name(&operation.uri());
+            let path = downloads::unique_path(&directory, &name);
+            let _ = args.set_result_file_path(&path.to_string_lossy());
+            let _ = args.set_handled(true);
+            app.downloads.borrow_mut().push(DownloadItem {
+                url: operation.uri(),
+                path: path.to_string_lossy().to_string(),
+                operation,
+            });
+            if app.url.borrow().starts_with("kitten://downloads") {
+                app.show_downloads();
+            }
+            app.push();
+        }) {
+            registrations.push(registration);
+        }
     }
 
-    // Site permissions always ask, and never remember a yes.
+    // Site permissions always ask.
     {
         let app = app.clone();
-        registrations.push(content_view.on_permission_requested(
-            move |args: PermissionRequestedArgs| {
+        if let Ok(registration) =
+            view.on_permission_requested(move |args: PermissionRequestedArgs| {
                 if !args.is_user_initiated() {
                     let _ = args.set_state(PermissionState::Deny);
                     return;
@@ -1188,63 +1262,60 @@ fn main() -> windows_webview::Result<()> {
                 } else {
                     PermissionState::Deny
                 });
-            },
-        )?);
+            })
+        {
+            registrations.push(registration);
+        }
     }
 
-    // `target="_blank"` and window.open become new tabs instead of dead clicks.
+    // `target="_blank"` and window.open become new tabs.
     {
         let app = app.clone();
-        registrations.push(content_view.on_new_window_requested(
-            move |args: NewWindowRequestedArgs| {
+        if let Ok(registration) =
+            view.on_new_window_requested(move |args: NewWindowRequestedArgs| {
                 let target = args.uri();
-                if args.is_user_initiated() || !target.is_empty() {
-                    let _ = args.set_handled(true);
-                    app.open_tab(&target);
+                if target.is_empty() {
+                    return;
                 }
-            },
-        )?);
+                let _ = args.set_handled(true);
+                app.open_tab(&target);
+            })
+        {
+            registrations.push(registration);
+        }
     }
 
-    // Document titles feed the tab strip.
+    // Page titles feed the tab strip.
     {
         let app = app.clone();
-        registrations.push(content_view.on_document_title_changed(move |title: String| {
-            if title.is_empty() {
-                return;
+        if let Ok(registration) = view.on_document_title_changed(move |title: String| {
+            if !title.is_empty() {
+                app.set_tab_title(tab_id, &title);
             }
-            *app.title.borrow_mut() = title.clone();
-            let index = app.active_index();
-            if let Some(tab) = app.tabs.borrow_mut().get_mut(index) {
-                tab.title = title;
-            }
-            app.push();
-        })?);
+        }) {
+            registrations.push(registration);
+        }
     }
 
-    // A crashed renderer reloads the tab instead of showing a blank window.
+    // A crashed renderer reloads instead of showing a blank tab.
     {
         let app = app.clone();
-        registrations.push(content_view.on_process_failed(move |args| {
+        if let Ok(registration) = view.on_process_failed(move |args| {
             if args.kind() == ProcessFailedKind::RenderProcessExited {
-                if let Some(view) = app.content_view.borrow().as_ref() {
-                    let _ = view.reload();
+                if let Some(target) = app.view_for(tab_id) {
+                    let _ = target.reload();
                 }
             }
-        })?);
+        }) {
+            registrations.push(registration);
+        }
     }
 
-    if smoke {
-        registrations.push(content_view.on_navigation_completed(|_| {
-            quit();
-        })?);
-    }
-
-    // Keyboard: only handled combinations, never bare letters.
+    // Keyboard: only Ctrl combinations and function keys, never bare letters.
     {
         let app = app.clone();
-        registrations.push(content_controller.on_accelerator_key_pressed(
-            move |args: AcceleratorKeyPressedArgs| {
+        if let Ok(registration) =
+            controller.on_accelerator_key_pressed(move |args: AcceleratorKeyPressedArgs| {
                 let kind = args.key_event_kind();
                 if kind != KeyEventKind::KeyDown && kind != KeyEventKind::SystemKeyDown {
                     return;
@@ -1257,14 +1328,14 @@ fn main() -> windows_webview::Result<()> {
                         true
                     }
                     (false, 0x7B) => {
-                        if let Some(view) = app.content_view.borrow().as_ref() {
-                            let _ = view.open_dev_tools_window();
+                        if let Some(target) = app.view_for(tab_id) {
+                            let _ = target.open_dev_tools_window();
                         }
                         true
                     }
                     (false, 0x7A) => {
                         use windows_sys::Win32::UI::WindowsAndMessaging::{
-                            IsZoomed, ShowWindow, SW_MAXIMIZE, SW_RESTORE,
+                            IsZoomed, SW_MAXIMIZE, SW_RESTORE,
                         };
                         if let Some(hwnd) = app.window.get() {
                             unsafe {
@@ -1318,8 +1389,8 @@ fn main() -> windows_webview::Result<()> {
                         true
                     }
                     (true, 0x50) => {
-                        if let Some(view) = app.content_view.borrow().as_ref() {
-                            let _ = view.execute_script("window.print()", |_| {});
+                        if let Some(target) = app.view_for(tab_id) {
+                            let _ = target.execute_script("window.print()", |_| {});
                         }
                         true
                     }
@@ -1344,42 +1415,176 @@ fn main() -> windows_webview::Result<()> {
                 if handled {
                     let _ = args.set_handled(true);
                 }
+            })
+        {
+            registrations.push(registration);
+        }
+    }
+
+    if app.smoke {
+        if let Ok(registration) = view.on_navigation_completed(|_| {
+            quit();
+        }) {
+            registrations.push(registration);
+        }
+    }
+
+    registrations
+}
+
+fn restore_tabs(store: &Store, prefs: &kitten_shell::Preferences, private: bool) -> Vec<Tab> {
+    let mut next_id = 0usize;
+    let mut make = |url: String, pinned: bool| {
+        next_id += 1;
+        Tab {
+            id: next_id,
+            url,
+            title: String::new(),
+            pinned,
+            blocked: 0,
+        }
+    };
+    if private || !prefs.restore_session {
+        return vec![make("kitten://home".to_owned(), false)];
+    }
+    let restored: Vec<Tab> = store
+        .load_session()
+        .restored_tabs()
+        .into_iter()
+        .filter(|tab| !tab.url.trim().is_empty())
+        .map(|tab| make(tab.url, tab.pinned))
+        .collect();
+    if restored.is_empty() {
+        vec![make("kitten://home".to_owned(), false)]
+    } else {
+        restored
+    }
+}
+
+fn main() -> windows_webview::Result<()> {
+    let arguments: Vec<String> = std::env::args().collect();
+    if arguments.iter().any(|argument| argument == "--self-test") {
+        std::process::exit(selfcheck::run());
+    }
+    let ui_smoke = arguments
+        .iter()
+        .any(|argument| argument == "--ui-smoke-test");
+    let private_smoke = arguments
+        .iter()
+        .any(|argument| argument == "--private-smoke-test");
+    let private = private_smoke || arguments.iter().any(|argument| argument == "--private");
+    let smoke = ui_smoke || private_smoke;
+
+    let profile_dir = data_dir().join("Default");
+    let store = Store::open(&profile_dir);
+    let prefs = store.load_prefs();
+    let tabs = restore_tabs(&store, &prefs, private);
+    let active = store.load_session().active_index(tabs.len());
+    let last_id = tabs.iter().map(|tab| tab.id).max().unwrap_or(1);
+    let first_url = tabs[active].url.clone();
+
+    let chrome_height = chrome::height(prefs.show_bookmarks_bar);
+    let app_slot: Rc<RefCell<Option<App>>> = Rc::new(RefCell::new(None));
+    let window = Window::new("Open Kitten")
+        .size(1200, 800)
+        .on_resize({
+            let app_slot = app_slot.clone();
+            move |width, height| {
+                if let Some(app) = app_slot.borrow().as_ref() {
+                    app.size.set((width, height));
+                    app.layout();
+                }
+            }
+        })
+        .create()?;
+    let window_hwnd = window.hwnd();
+    let (width, height) = window.client_size();
+    let class = register_child_class(window_hwnd);
+    let chrome_hwnd = create_child(window_hwnd, &class, 0, 0, width, chrome_height);
+
+    let environment = Environment::with_options(
+        &EnvironmentOptions::new()
+            .user_data_folder(profile_dir.to_string_lossy().as_ref())
+            .language(&prefs.language),
+    )?;
+
+    let chrome_controller = unsafe {
+        environment.create_controller_with_options_for_hwnd(
+            chrome_hwnd,
+            &ControllerOptions::new()
+                .profile_name("OpenKittenChrome")
+                .default_background_color(Color {
+                    r: 0x1b,
+                    g: 0x1d,
+                    b: 0x24,
+                    a: 255,
+                }),
+        )?
+    };
+    let _ = chrome_controller.set_bounds(0, 0, width, chrome_height);
+    let chrome_view = chrome_controller.webview()?;
+    let _ = chrome_view.navigate_to_string(&chrome::html(
+        private,
+        search_engine_name(&normalized_search_engine(&prefs.search_engine)),
+    ));
+    unsafe {
+        let _ = ShowWindow(chrome_hwnd, SW_SHOW);
+    }
+
+    let app = App {
+        store: store.clone(),
+        private,
+        smoke,
+        tabs: Rc::new(RefCell::new(tabs)),
+        views: Rc::new(RefCell::new(Vec::new())),
+        next_id: Rc::new(Cell::new(last_id)),
+        active: Rc::new(Cell::new(active)),
+        environment: Rc::new(RefCell::new(Some(environment))),
+        chrome_view: Rc::new(RefCell::new(Some(chrome_view.clone()))),
+        content_view: Rc::new(RefCell::new(None)),
+        chrome_controller: Rc::new(RefCell::new(Some(chrome_controller))),
+        window: Rc::new(Cell::new(Some(window_hwnd))),
+        chrome_hwnd: Rc::new(Cell::new(Some(chrome_hwnd))),
+        class: Rc::new(RefCell::new(class)),
+        size: Rc::new(Cell::new((width, height))),
+        url: Rc::new(RefCell::new(first_url)),
+        title: Rc::new(RefCell::new("Open Kitten".to_owned())),
+        protection: Rc::new(Cell::new(prefs.strict_tracking)),
+        safe_view: Rc::new(Cell::new(prefs.prefer_safe_view)),
+        restore_session: Rc::new(Cell::new(prefs.restore_session)),
+        bookmarks_bar: Rc::new(Cell::new(prefs.show_bookmarks_bar)),
+        autosave: Rc::new(Cell::new(prefs.password_autosave)),
+        language: Rc::new(Cell::new(language_from_code(&prefs.language))),
+        engine: Rc::new(RefCell::new(normalized_search_engine(&prefs.search_engine))),
+        history: Rc::new(RefCell::new(store.load_history())),
+        bookmarks: Rc::new(RefCell::new(store.load_bookmarks())),
+        downloads: Rc::new(RefCell::new(Vec::new())),
+    };
+
+    let mut registrations = Vec::new();
+
+    // Chrome ⇄ Rust bridge.
+    {
+        let app = app.clone();
+        registrations.push(chrome_view.on_web_message_received(
+            move |args: WebMessageReceivedArgs| {
+                let message = args.web_message_as_json();
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) {
+                    app.command(&value);
+                }
+                app.push();
             },
         )?);
     }
 
-    *app.chrome_controller.borrow_mut() = Some(chrome_controller);
-    *app.content_controller.borrow_mut() = Some(content_controller);
-    app.layout();
-    app.apply_autosave();
-    app.push();
+    *app_slot.borrow_mut() = Some(app.clone());
 
-    // First page: the restored tab, or the Kitten Search home page.
-    let first = app.tabs.borrow()[app.active_index()].url.clone();
-    *app.url.borrow_mut() = first.clone();
-    if !first.starts_with("kitten://") {
-        if let Some(view) = app.content_view.borrow().as_ref() {
-            let _ = view.navigate(&first);
-        }
-    } else {
-        app.internal(&first);
-    }
+    app.activate();
+    app.layout();
     app.push();
 
     run();
     drop(registrations);
     app.persist();
     Ok(())
-}
-
-/// Initial address for the first tab (private windows never restore state).
-fn app_url(store: &Store, prefs: &kitten_shell::Preferences, private: bool) -> String {
-    let mut tabs = restore_tabs(store, prefs, private);
-    if tabs.is_empty() {
-        return "kitten://home".to_owned();
-    }
-    let index = store.load_session().active_index(tabs.len());
-    tabs.get_mut(index)
-        .map(|tab| tab.url.clone())
-        .unwrap_or_else(|| "kitten://home".to_owned())
 }

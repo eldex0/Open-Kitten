@@ -95,7 +95,11 @@ pub fn home_page(
         (
             "kitten://settings".to_owned(),
             ui_text(language, "Paramètres", "Settings"),
-            ui_text(language, "Moteur, langue, options", "Engine, language, options"),
+            ui_text(
+                language,
+                "Moteur, langue, options",
+                "Engine, language, options",
+            ),
         ),
         (
             "kitten://history".to_owned(),
@@ -502,14 +506,17 @@ input::placeholder{color:#6f7789}.row{border-bottom:1px solid #242936;padding:11
 <input id="q" type="text" placeholder="%PLACEHOLDER%" oninput="var v=this.value.toLowerCase();document.querySelectorAll('.row').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(v)>-1?'':'none'})">
 %ROWS%</main></body></html>"#,
         &[
-            ("%TITLE%", escape(&ui_text(language, "Historique", "History"))),
+            (
+                "%TITLE%",
+                escape(&ui_text(language, "Historique", "History")),
+            ),
             ("%STYLE%", PAGE_STYLE.to_owned()),
             (
                 "%PLACEHOLDER%",
                 escape(&ui_text(
                     language,
                     "Rechercher dans l’historique",
-                    "Search history"
+                    "Search history",
                 )),
             ),
             ("%ROWS%", rows),

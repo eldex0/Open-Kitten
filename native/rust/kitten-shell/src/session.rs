@@ -86,7 +86,9 @@ mod tests {
 
     #[test]
     fn restores_tabs_capped_at_twenty() {
-        let tabs: Vec<SessionTab> = (0..25).map(|i| tab(&format!("https://{i}.example/"), false, "")).collect();
+        let tabs: Vec<SessionTab> = (0..25)
+            .map(|i| tab(&format!("https://{i}.example/"), false, ""))
+            .collect();
         let session = Session::from_tabs(&tabs, 0);
         assert_eq!(session.restored_tabs().len(), MAX_RESTORED_TABS);
         assert_eq!(session.restored_tabs()[0].url, "https://0.example/");
@@ -96,14 +98,20 @@ mod tests {
     #[test]
     fn active_index_is_clamped() {
         let session = Session {
-            urls: vec!["https://a.example/".to_owned(), "https://b.example/".to_owned()],
+            urls: vec![
+                "https://a.example/".to_owned(),
+                "https://b.example/".to_owned(),
+            ],
             active: 5,
             ..Default::default()
         };
         assert_eq!(session.active_index(2), 1);
         assert_eq!(session.active_index(0), 0);
 
-        let negative = Session { active: -3, ..Default::default() };
+        let negative = Session {
+            active: -3,
+            ..Default::default()
+        };
         assert_eq!(negative.active_index(3), 0);
     }
 

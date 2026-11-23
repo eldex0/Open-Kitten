@@ -8,6 +8,9 @@ out everything that phones home.
 ## Available now (Rust shell)
 
 - Tabs with pinning, middle-click close, `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab`
+- **Independent renderer per tab**: every tab owns a WebView2 controller, child
+  window and JavaScript context, so switching keeps scroll, form state and
+  back/forward history. Cost: memory grows with the number of open tabs.
 - Address and search field, back/forward/reload/home, tab titles from the page
 - Per-tab tracker counter in the shields button, plus a shields page explaining
   each protection
@@ -37,10 +40,8 @@ out everything that phones home.
 
 ## Not implemented yet (don't claim it)
 
-- One shared rendering view: switching tabs re-navigates, so per-tab scroll and
-  back/forward stacks are lost. Independent renderers per tab are the next
-  structural step.
-- Tab groups, tab search, vertical tabs.
+- Tab drag-reordering, tab search, tab groups, vertical tabs, tab discard
+  (freeing the renderer of a background tab to save memory).
 - Downloads resume/pause UI, download history across sessions.
 - Per-site permission memory (every request asks again — intentional for now).
 - Automatic HTTPS upgrades beyond typing a bare host.

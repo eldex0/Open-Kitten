@@ -41,8 +41,14 @@ mod tests {
 
     #[test]
     fn kitten_scheme_passes_through_case_insensitively() {
-        assert_eq!(resolve_input("kitten://home", "duckduckgo"), "kitten://home");
-        assert_eq!(resolve_input("KITTEN://privacy", "duckduckgo"), "KITTEN://privacy");
+        assert_eq!(
+            resolve_input("kitten://home", "duckduckgo"),
+            "kitten://home"
+        );
+        assert_eq!(
+            resolve_input("KITTEN://privacy", "duckduckgo"),
+            "KITTEN://privacy"
+        );
     }
 
     #[test]
@@ -59,7 +65,10 @@ mod tests {
 
     #[test]
     fn dotted_hosts_are_upgraded_to_https() {
-        assert_eq!(resolve_input("example.org", "duckduckgo"), "https://example.org");
+        assert_eq!(
+            resolve_input("example.org", "duckduckgo"),
+            "https://example.org"
+        );
     }
 
     #[test]

@@ -77,6 +77,9 @@ mod tests {
             history.record(&format!("https://{index}.example/"), "", "t");
         }
         assert_eq!(history.entries.len(), MAX_HISTORY_ENTRIES);
-        assert_eq!(history.entries[0].url, format!("https://{}.example/", MAX_HISTORY_ENTRIES + 49));
+        assert_eq!(
+            history.entries[0].url,
+            format!("https://{}.example/", MAX_HISTORY_ENTRIES + 49)
+        );
     }
 }

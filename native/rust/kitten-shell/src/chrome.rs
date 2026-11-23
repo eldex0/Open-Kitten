@@ -244,6 +244,8 @@ function closeFind(){
   post({cmd:'findclose'});
 }
 window.__kittenOpenFind=openFind;
+// Ask the shell for the first state as soon as the chrome document is alive.
+post({cmd:'ready'});
 var menu=document.getElementById('menu');
 document.getElementById('back').onclick=function(){post({cmd:'back'})};
 document.getElementById('fwd').onclick=function(){post({cmd:'forward'})};
@@ -275,15 +277,14 @@ document.addEventListener('keydown',function(ev){
   if(ev.key==='Escape'){menu.classList.remove('on');var f=document.getElementById('findbar');if(f.classList.contains('on'))closeFind()}
 });
 </script></body></html>"#;
-    TEMPLATE.replace("%ENGINE%", engine_name)
-        .replace(
-            "</body>",
-            if private {
-                "<script>document.documentElement.dataset.private='1'</script></body>"
-            } else {
-                "</body>"
-            },
-        )
+    TEMPLATE.replace("%ENGINE%", engine_name).replace(
+        "</body>",
+        if private {
+            "<script>document.documentElement.dataset.private='1'</script></body>"
+        } else {
+            "</body>"
+        },
+    )
 }
 
 #[cfg(test)]
@@ -300,7 +301,10 @@ mod tests {
 
     #[test]
     fn height_follows_the_bookmarks_bar() {
-        assert_eq!(height(true), TABS_HEIGHT + TOOLBAR_HEIGHT + BOOKMARKS_HEIGHT);
+        assert_eq!(
+            height(true),
+            TABS_HEIGHT + TOOLBAR_HEIGHT + BOOKMARKS_HEIGHT
+        );
         assert_eq!(height(false), TABS_HEIGHT + TOOLBAR_HEIGHT);
         assert!(height(false) < height(true));
     }
@@ -322,8 +326,16 @@ mod tests {
             downloads: 1,
         });
         for key in [
-            "\"tabs\"", "\"url\"", "\"bookmarked\"", "\"protection\"", "\"blocked\"",
-            "\"bookmarks\"", "\"safe_view\"", "\"engine\"", "\"private\"", "\"downloads\"",
+            "\"tabs\"",
+            "\"url\"",
+            "\"bookmarked\"",
+            "\"protection\"",
+            "\"blocked\"",
+            "\"bookmarks\"",
+            "\"safe_view\"",
+            "\"engine\"",
+            "\"private\"",
+            "\"downloads\"",
         ] {
             assert!(json.contains(key), "missing {key} in {json}");
         }

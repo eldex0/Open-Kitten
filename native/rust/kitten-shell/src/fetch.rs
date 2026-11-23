@@ -145,7 +145,13 @@ mod tests {
             Err(FetchError::Network)
         );
         assert_eq!(
-            validate_page("https://example.org/", MAX_PAGE_BYTES + 1, "text/html", true, true),
+            validate_page(
+                "https://example.org/",
+                MAX_PAGE_BYTES + 1,
+                "text/html",
+                true,
+                true
+            ),
             Err(FetchError::TooLarge)
         );
         assert_eq!(
@@ -157,7 +163,13 @@ mod tests {
             Err(FetchError::InvalidUrl)
         );
         assert_eq!(
-            validate_page("https://google-analytics.com/x", 100, "text/html", true, true),
+            validate_page(
+                "https://google-analytics.com/x",
+                100,
+                "text/html",
+                true,
+                true
+            ),
             Err(FetchError::TrackingHost)
         );
         assert!(validate_page(

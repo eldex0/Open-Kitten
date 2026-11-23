@@ -5,7 +5,6 @@
 //! thread. When the HTML is ready it is rendered with scripting disabled.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use kitten_shell::{error_page, fetch_safe_view, reader_html, UiLanguage};
@@ -23,7 +22,7 @@ struct Pending {
     receiver: Receiver<Result<(String, String), String>>,
     timer: usize,
     hwnd: Hwnd,
-    view: Rc<RefCell<Option<WebView>>>,
+    view: WebView,
     language: UiLanguage,
 }
 
@@ -32,13 +31,7 @@ thread_local! {
 }
 
 /// Starts a Safe View fetch, cancelling any fetch already in flight.
-pub fn start(
-    view: Rc<RefCell<Option<WebView>>>,
-    hwnd: Option<Hwnd>,
-    url: &str,
-    protection: bool,
-    language: UiLanguage,
-) {
+pub fn start(view: WebView, hwnd: Option<Hwnd>, url: &str, protection: bool, language: UiLanguage) {
     let Some(hwnd) = hwnd else {
         return;
     };
@@ -80,12 +73,18 @@ unsafe extern "system" fn on_timer(_hwnd: Hwnd, _message: u32, _id: usize, _time
                 return;
             };
             match pending.receiver.try_recv() {
-                Ok(result) => Some((result, pending.view.clone(), pending.language, pending.hwnd, pending.timer)),
+                Ok(result) => Some((
+                    result,
+                    pending.view.clone(),
+                    pending.language,
+                    pending.hwnd,
+                    pending.timer,
+                )),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => None,
             }
         };
-        let Some((result, view, language, hwnd, timer)) = finished else {
+        let Some((result, webview, language, hwnd, timer)) = finished else {
             return;
         };
         unsafe {
@@ -93,9 +92,6 @@ unsafe extern "system" fn on_timer(_hwnd: Hwnd, _message: u32, _id: usize, _time
         }
         *slot.borrow_mut() = None;
 
-        let Some(webview) = view.borrow().as_ref().cloned() else {
-            return;
-        };
         match result {
             Ok((url, html)) => {
                 // Safe View documents never run scripts.

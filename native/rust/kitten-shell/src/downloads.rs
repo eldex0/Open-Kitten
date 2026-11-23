@@ -163,7 +163,10 @@ mod tests {
         let second = unique_path(&dir, "file.zip");
         assert_eq!(second.file_name().unwrap(), "file (1).zip");
         std::fs::write(&second, b"x").unwrap();
-        assert_eq!(unique_path(&dir, "file.zip").file_name().unwrap(), "file (2).zip");
+        assert_eq!(
+            unique_path(&dir, "file.zip").file_name().unwrap(),
+            "file (2).zip"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

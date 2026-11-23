@@ -29,11 +29,18 @@ fn agent() -> ureq::Agent {
 /// Resolves a `Location` header against `base` (absolute, relative, or
 /// protocol-relative).
 pub fn resolve_redirect_target(base: &str, location: &str) -> Option<String> {
-    Url::parse(base).ok()?.join(location).ok().map(|url| url.to_string())
+    Url::parse(base)
+        .ok()?
+        .join(location)
+        .ok()
+        .map(|url| url.to_string())
 }
 
 /// Fetches and parses a page for Kitten Safe View.
-pub fn fetch_safe_view(initial_url: &str, protection_enabled: bool) -> Result<SafeViewPage, FetchError> {
+pub fn fetch_safe_view(
+    initial_url: &str,
+    protection_enabled: bool,
+) -> Result<SafeViewPage, FetchError> {
     let mut url = if protection_enabled {
         clean_url(initial_url)
     } else {
@@ -66,7 +73,10 @@ pub fn fetch_safe_view(initial_url: &str, protection_enabled: bool) -> Result<Sa
             }
         }
 
-        let content_type = response.header("Content-Type").unwrap_or_default().to_owned();
+        let content_type = response
+            .header("Content-Type")
+            .unwrap_or_default()
+            .to_owned();
         let final_url = response.get_url().to_owned();
 
         let mut body = Vec::new();

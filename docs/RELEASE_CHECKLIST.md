@@ -10,6 +10,10 @@
 - `--ui-smoke-test` and `--private-smoke-test` exit 0 on a machine with a desktop.
 - Manual pass: open two tabs, pin one, switch between them, close one with
   middle-click.
+- Manual pass: scroll a page, switch tab and come back — position and
+  back/forward history must be intact (each tab has its own renderer).
+- Manual pass: open 8 tabs and check that memory grows smoothly and no tab shows
+  a blank white view (controller creation failure).
 - Manual pass: `Ctrl+F` finds text and reports not-found for garbage.
 - Manual pass: a `target="_blank"` link opens a new tab instead of doing nothing.
 - Manual pass: a download lands in `Downloads` and appears on `kitten://downloads`.

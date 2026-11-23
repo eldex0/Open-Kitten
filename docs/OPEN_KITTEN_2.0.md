@@ -2,10 +2,10 @@
 
 Open Kitten 2.0 is a Rust-native browser for Windows:
 
-1. **`kitten-shell`** owns the browser: Win32 window, two WebView2 views (an HTML
-   chrome strip and the page content), navigation and resource policy, tabs,
-   shields, bookmarks, history, downloads, private windows, settings and JSON
-   persistence.
+1. **`kitten-shell`** owns the browser: Win32 window, one HTML chrome strip plus
+   one WebView2 renderer per tab (own controller, child window and JavaScript
+   context), navigation and resource policy, shields, bookmarks, history,
+   downloads, private windows, settings and JSON persistence.
 2. **WebView2** supplies an evergreen Chromium backend for modern sites.
 3. **`kitten-engine`** parses documents for Kitten Safe View (HTML, CSS, layout
    primitives, URL policy), and **`kitten-security-core`** filters tracking hosts
@@ -30,6 +30,9 @@ history, session restore, private windows, downloads list, zoom, print, dev
 tools, ten languages for built-in pages, off-thread Safe View with JavaScript
 disabled, and a full settings page.
 
+Each tab keeps its own renderer, so tab switching preserves scroll position,
+form state and back/forward history; memory grows with open tabs, and tab
+suspension is a future step.
+
 Explicitly out of scope for 2.0: hosted services (Rewards, VPN, Talk), extension
-management UI, sync, updater, and independent renderer state per tab (tabs share
-one WebView2 view and re-navigate on switch).
+management UI, sync, updater, and tab groups/vertical tabs.

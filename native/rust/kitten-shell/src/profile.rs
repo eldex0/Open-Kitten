@@ -59,9 +59,7 @@ impl ExportedProfile {
 pub fn import_bookmarks(urls: &[String]) -> Vec<String> {
     let mut bookmarks: Vec<String> = Vec::new();
     for url in urls {
-        if (url.starts_with("http://") || url.starts_with("https://"))
-            && !bookmarks.contains(url)
-        {
+        if (url.starts_with("http://") || url.starts_with("https://")) && !bookmarks.contains(url) {
             bookmarks.push(url.clone());
         }
     }
@@ -146,16 +144,33 @@ mod tests {
         ]);
         assert_eq!(
             bookmarks,
-            vec!["https://a.example/".to_owned(), "https://c.example/".to_owned()]
+            vec![
+                "https://a.example/".to_owned(),
+                "https://c.example/".to_owned()
+            ]
         );
     }
 
     #[test]
     fn extracts_urls_from_plain_text_and_html() {
         let plain = extract_urls("site https://a.example/ and http://b.example/page?q=1.");
-        assert_eq!(plain, vec!["https://a.example/".to_owned(), "http://b.example/page?q=1".to_owned()]);
+        assert_eq!(
+            plain,
+            vec![
+                "https://a.example/".to_owned(),
+                "http://b.example/page?q=1".to_owned()
+            ]
+        );
 
-        let html = extract_urls("<DT><A HREF=\"https://c.example/\">C</A><A HREF='https://d.example/'>D</A>");
-        assert_eq!(html, vec!["https://c.example/".to_owned(), "https://d.example/".to_owned()]);
+        let html = extract_urls(
+            "<DT><A HREF=\"https://c.example/\">C</A><A HREF='https://d.example/'>D</A>",
+        );
+        assert_eq!(
+            html,
+            vec![
+                "https://c.example/".to_owned(),
+                "https://d.example/".to_owned()
+            ]
+        );
     }
 }

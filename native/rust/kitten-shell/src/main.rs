@@ -11,6 +11,7 @@ mod safeview_async;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kitten_shell::{
@@ -110,24 +111,99 @@ fn stage(name: &str) {
     }
 }
 
-/// Root directory for Open Kitten data (`OPEN_KITTEN_DATA_DIR` overrides it).
-fn data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("OPEN_KITTEN_DATA_DIR") {
-        return PathBuf::from(dir);
+/// `true` when `dir` can be created and accepts a file write.
+fn is_writable_dir(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
     }
-    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_owned());
-    PathBuf::from(base).join("Open Kitten")
+    let probe = dir.join(format!(".write-test-{}", std::process::id()));
+    match std::fs::write(&probe, b"open-kitten") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Profile roots in order of preference. `OPEN_KITTEN_DATA_DIR` wins when set.
+fn data_dir_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = std::env::var_os("OPEN_KITTEN_DATA_DIR") {
+        candidates.push(PathBuf::from(dir));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(local).join("Open Kitten"));
+    }
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        candidates.push(PathBuf::from(roaming).join("Open Kitten"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("Open Kitten Data"));
+        }
+    }
+    candidates.push(std::env::temp_dir().join("Open Kitten"));
+    // Last resort: a folder next to the current directory. Some locked-down
+    // environments only allow relative writes for the renderer process.
+    candidates.push(PathBuf::from(".open-kitten-profile"));
+    candidates
+}
+
+/// Root directory for Open Kitten data.
+///
+/// WebView2 refuses to start when its user data folder is read-only (it fails
+/// with `E_UNEXPECTED`), so a locked-down `%LOCALAPPDATA%` must not be fatal:
+/// the first writable root wins and the substituted path is reported.
+fn data_dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let candidates = data_dir_candidates();
+        let preferred = candidates
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from("Open Kitten"));
+        for candidate in candidates {
+            if is_writable_dir(&candidate) {
+                if candidate != preferred {
+                    eprintln!(
+                        "[profile] {} is not writable; using {}",
+                        preferred.display(),
+                        candidate.display()
+                    );
+                }
+                return candidate;
+            }
+        }
+        eprintln!(
+            "[profile] no writable data folder found; falling back to {}",
+            preferred.display()
+        );
+        preferred
+    })
+    .clone()
 }
 
 /// The user's Downloads folder, falling back to the profile directory.
 fn download_dir() -> PathBuf {
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        let downloads = PathBuf::from(profile).join("Downloads");
-        if downloads.is_dir() {
-            return downloads;
+    let mut candidates = Vec::new();
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        candidates.push(PathBuf::from(profile).join("Downloads"));
+    }
+    candidates.push(data_dir().join("Downloads"));
+    for candidate in &candidates {
+        if std::fs::create_dir_all(candidate).is_ok() {
+            return candidate.clone();
         }
     }
-    data_dir().join("Downloads")
+    data_dir()
+}
+
+/// Enables or disables JavaScript on one renderer (Safe View pages run without it).
+fn set_view_scripts(view: &WebView, enabled: bool) {
+    if let Ok(settings) = view.settings() {
+        let _ = settings.set_script_enabled(enabled);
+    }
 }
 
 /// `true` when Ctrl is physically down (WebView2 does not report modifiers).
@@ -320,8 +396,9 @@ impl App {
         }
         if id == self.active_tab_id() {
             *self.title.borrow_mut() = title.to_owned();
-            self.push();
         }
+        // Background tabs still show their title in the strip.
+        self.push();
     }
 
     fn count_blocked(&self, id: usize) {
@@ -397,8 +474,8 @@ impl App {
     }
 
     fn set_scripts(&self, enabled: bool) {
-        if let Some(settings) = self.settings_of() {
-            let _ = settings.set_script_enabled(enabled);
+        if let Some(view) = self.content_view.borrow().as_ref() {
+            set_view_scripts(view, enabled);
         }
     }
 
@@ -795,6 +872,9 @@ impl App {
         if self.safe_view.get() {
             self.start_safe_view(tab_id, target);
         } else if let Some(view) = self.content_view.borrow().as_ref() {
+            // A tab that showed a Safe View page keeps scripting off until the
+            // next normal navigation re-enables it.
+            set_view_scripts(view, true);
             match view.navigate(target) {
                 Ok(()) => stage("navigate accepted"),
                 Err(error) => eprintln!("[navigate] {target} failed: {error:?}"),
@@ -1011,7 +1091,8 @@ impl App {
             return;
         };
         let needle = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned());
-        let script = format!("window.find({needle}, false, {backwards}, true, false, false, true)");
+        let script =
+            format!("window.find({needle}, false, {backwards}, true, false, false, false)");
         let app = self.clone();
         let _ = view.execute_script(&script, move |result| {
             let found = result
@@ -1154,7 +1235,8 @@ impl App {
                 self.open_tab(url);
             }
             "find" => self.find(text, backwards),
-            "findclose" => self.set_scripts(true),
+            // Closing the find bar must not re-enable scripting on a Safe View page.
+            "findclose" => {}
             "ready" => self.push(),
             "menu" => {
                 let action = value.get("action").and_then(|v| v.as_str()).unwrap_or("");
@@ -1188,6 +1270,7 @@ fn install_tab_handlers(
     // Navigation policy: shields, HTTPS downgrades and internal pages.
     {
         let app = app.clone();
+        let renderer = view.clone();
         if let Ok(registration) =
             view.on_navigation_starting(move |args: NavigationStartingArgs| {
                 let target = args.uri();
@@ -1214,6 +1297,10 @@ fn install_tab_handlers(
                         if app.safe_view.get() {
                             let _ = args.set_cancel(true);
                             app.start_safe_view(tab_id, &target);
+                        } else {
+                            // Leaving a Safe View page: the reader document turned
+                            // scripting off, so turn it back on for the web page.
+                            set_view_scripts(&renderer, true);
                         }
                         if tab_id == app.active_tab_id() {
                             app.push();
@@ -1514,14 +1601,103 @@ fn restore_tabs(store: &Store, prefs: &kitten_shell::Preferences, private: bool)
     }
 }
 
+/// A WebView2 host for the chrome view: the environment, its controller, the
+/// view and the profile folder the runtime actually accepted.
+struct ChromeRenderer {
+    environment: Environment,
+    controller: Controller,
+    view: WebView,
+    profile_dir: PathBuf,
+}
+
+/// Creates the chrome renderer, trying every profile root until WebView2
+/// accepts one.
+///
+/// A folder that looks writable can still be refused by the runtime (security
+/// policy, restricted token, corrupt profile), and the failure only shows up
+/// when the controller is created, so the controller itself is the test.
+fn start_chrome_renderer(hwnd: Hwnd) -> Option<ChromeRenderer> {
+    for root in data_dir_candidates() {
+        let profile_dir = root.join("Default");
+        if let Err(error) = std::fs::create_dir_all(&profile_dir) {
+            eprintln!(
+                "[profile] {} could not be created: {error}",
+                profile_dir.display()
+            );
+            continue;
+        }
+        let language = Store::open(&profile_dir).load_prefs().language;
+        let environment = match Environment::with_options(
+            &EnvironmentOptions::new()
+                .user_data_folder(profile_dir.to_string_lossy().as_ref())
+                .language(&language),
+        ) {
+            Ok(environment) => environment,
+            Err(error) => {
+                eprintln!(
+                    "[profile] WebView2 rejected {}: {error:?}",
+                    profile_dir.display()
+                );
+                continue;
+            }
+        };
+        let controller = unsafe {
+            environment.create_controller_with_options_for_hwnd(
+                hwnd,
+                &ControllerOptions::new()
+                    .profile_name("OpenKittenChrome")
+                    .default_background_color(Color {
+                        r: 0x1b,
+                        g: 0x1d,
+                        b: 0x24,
+                        a: 255,
+                    }),
+            )
+        };
+        let controller = match controller {
+            Ok(controller) => controller,
+            Err(error) => {
+                eprintln!(
+                    "[profile] WebView2 could not use {}: {error:?}",
+                    profile_dir.display()
+                );
+                continue;
+            }
+        };
+        match controller.webview() {
+            Ok(view) => {
+                stage(&format!(
+                    "chrome renderer ready on {}",
+                    profile_dir.display()
+                ));
+                return Some(ChromeRenderer {
+                    environment,
+                    controller,
+                    view,
+                    profile_dir,
+                });
+            }
+            Err(error) => {
+                eprintln!(
+                    "[profile] no chrome view on {}: {error:?}",
+                    profile_dir.display()
+                );
+            }
+        }
+    }
+    None
+}
+
 fn main() -> windows_webview::Result<()> {
     let arguments: Vec<String> = std::env::args().collect();
     if arguments.iter().any(|argument| argument == "--self-test") {
         std::process::exit(selfcheck::run());
     }
-    // WebView2 needs to create subfolders in the user data folder, so make sure
-    // the parent exists before the runtime is asked to build it.
-    let _ = std::fs::create_dir_all(data_dir().join("Default"));
+    let preferred_profile = data_dir().join("Default");
+    stage(&format!(
+        "preferred profile {}",
+        preferred_profile.display()
+    ));
 
     // Without per-monitor DPI awareness the shell measures the window in scaled
     // units while WebView2 renders at the real scale, which crops the chrome.
@@ -1552,15 +1728,11 @@ fn main() -> windows_webview::Result<()> {
         eprintln!("[stage] CoInitializeEx(STA) = 0x{com:08X}");
     }
 
-    let profile_dir = data_dir().join("Default");
-    let store = Store::open(&profile_dir);
-    let prefs = store.load_prefs();
-    let tabs = restore_tabs(&store, &prefs, private);
-    let active = store.load_session().active_index(tabs.len());
-    let last_id = tabs.iter().map(|tab| tab.id).max().unwrap_or(1);
-    let first_url = tabs[active].url.clone();
-
-    let chrome_height = chrome::height(prefs.show_bookmarks_bar);
+    let chrome_height = chrome::height(
+        Store::open(&preferred_profile)
+            .load_prefs()
+            .show_bookmarks_bar,
+    );
     let app_slot: Rc<RefCell<Option<App>>> = Rc::new(RefCell::new(None));
     let window = Window::new("Open Kitten")
         .size(1200, 800)
@@ -1585,30 +1757,29 @@ fn main() -> windows_webview::Result<()> {
     }
     stage("chrome child created");
 
-    let environment = Environment::with_options(
-        &EnvironmentOptions::new()
-            .user_data_folder(profile_dir.to_string_lossy().as_ref())
-            .language(&prefs.language),
-    )?;
-    stage("environment ready");
-
-    let chrome_controller = unsafe {
-        environment.create_controller_with_options_for_hwnd(
-            chrome_hwnd,
-            &ControllerOptions::new()
-                .profile_name("OpenKittenChrome")
-                .default_background_color(Color {
-                    r: 0x1b,
-                    g: 0x1d,
-                    b: 0x24,
-                    a: 255,
-                }),
-        )?
+    let Some(renderer) = start_chrome_renderer(chrome_hwnd) else {
+        eprintln!(
+            "[startup] WebView2 could not open any profile folder. \
+             Set OPEN_KITTEN_DATA_DIR to a writable folder and retry."
+        );
+        return Ok(());
     };
-    stage("chrome controller ready");
+    let ChromeRenderer {
+        environment,
+        controller: chrome_controller,
+        view: chrome_view,
+        profile_dir,
+    } = renderer;
+    stage(&format!("profile {} ready", profile_dir.display()));
     let _ = chrome_controller.set_bounds(0, 0, width, chrome_height);
-    let chrome_view = chrome_controller.webview()?;
-    stage("chrome controller and view ready");
+
+    // Preferences and the session follow the folder the runtime accepted.
+    let store = Store::open(&profile_dir);
+    let prefs = store.load_prefs();
+    let tabs = restore_tabs(&store, &prefs, private);
+    let active = store.load_session().active_index(tabs.len());
+    let last_id = tabs.iter().map(|tab| tab.id).max().unwrap_or(1);
+    let first_url = tabs[active].url.clone();
     let _ = chrome_view.navigate_to_string(&chrome::html(
         private,
         search_engine_name(&normalized_search_engine(&prefs.search_engine)),
@@ -1676,4 +1847,32 @@ fn main() -> windows_webview::Result<()> {
     drop(registrations);
     app.persist();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_creatable_folder_is_detected_as_writable() {
+        let dir = std::env::current_dir()
+            .expect("a current directory")
+            .join(format!("open-kitten-writable-{}", std::process::id()));
+        assert!(is_writable_dir(&dir));
+        assert!(dir.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn candidate_roots_end_with_a_relative_last_resort() {
+        let candidates = data_dir_candidates();
+        assert!(candidates.len() >= 3, "{candidates:?}");
+        assert!(candidates.last().is_some_and(|path| path.is_relative()));
+    }
+
+    #[test]
+    fn the_resolved_profile_is_writable() {
+        let dir = data_dir();
+        assert!(is_writable_dir(&dir), "{} is not writable", dir.display());
+    }
 }

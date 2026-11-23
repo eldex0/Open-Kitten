@@ -116,6 +116,9 @@ packaging/                     build-rust.ps1 (Rust), build.ps1 (legacy C++/Qt)
   search. There is no analytics endpoint in the source.
 - History, bookmarks, preferences and the session are JSON files in
   `%LOCALAPPDATA%\Open Kitten\Default` (override with `OPEN_KITTEN_DATA_DIR`).
+  WebView2 refuses a read-only profile folder, so when that one cannot be used
+  the browser falls back to `%APPDATA%`, then to `Open Kitten Data` next to the
+  executable, and reports the folder it kept on stderr.
 - Tracker blocking and URL cleanup run locally; the tracker list and parameter
   list live in `native/rust/security_core/src/lib.rs`.
 - `kitten://privacy` lists exactly what is blocked, and settings state the

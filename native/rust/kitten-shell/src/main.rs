@@ -19,7 +19,7 @@ use kitten_shell::{
     evaluate_resource, extract_urls, history_page, home_page, human_size, import_bookmarks,
     language_code, language_from_code, local_search::Index, normalized_search_engine,
     normalized_zoom, privacy_page, resolve_input, search_engine_name, search_page, search_url,
-    selfcheck, settings_page, Accounts, DownloadRow, History, NavigationDecision, Session,
+    selfcheck, settings_page, ui_text, Accounts, DownloadRow, History, NavigationDecision, Session,
     SessionTab, Store, UiLanguage,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
@@ -1072,6 +1072,7 @@ impl App {
             return true;
         }
         if let Some(code) = lower.strip_prefix("kitten://lang/") {
+            stage(&format!("language request {code}"));
             self.language.set(language_from_code(code));
             self.persist();
             self.refresh_chrome();
@@ -1079,6 +1080,7 @@ impl App {
             return true;
         }
         if let Some(engine) = lower.strip_prefix("kitten://search/") {
+            stage(&format!("engine request {engine}"));
             *self.engine.borrow_mut() = normalized_search_engine(engine);
             self.persist();
             self.refresh_chrome();
@@ -1436,6 +1438,112 @@ impl App {
         }
     }
 
+    /// Labels and ids of the browser menu. It is drawn as a native popup, so it
+    /// can never be clipped by the chrome strip; `0` is a separator and
+    /// `u32::MAX` the disabled account header.
+    ///
+    /// Kept outside [`App`] so the labels are testable without a window.
+    fn menu_entries(language: UiLanguage, account: &str) -> Vec<(u32, String)> {
+        let text = |french: &str, english: &str| ui_text(language, french, english);
+        vec![
+            (
+                u32::MAX,
+                format!("{} \u{00b7} {}", text("Compte", "Account"), account),
+            ),
+            (1, text("Gérer les comptes…", "Manage accounts…")),
+            (0, String::new()),
+            (2, format!("{}\tCtrl+T", text("Nouvel onglet", "New tab"))),
+            (
+                3,
+                format!(
+                    "{}\tCtrl+Maj+N",
+                    text("Nouvelle fenêtre privée", "New private window")
+                ),
+            ),
+            (0, String::new()),
+            (4, format!("{}\tCtrl+H", text("Historique", "History"))),
+            (
+                5,
+                format!("{}\tCtrl+J", text("Téléchargements", "Downloads")),
+            ),
+            (6, text("Favoris", "Bookmarks")),
+            (0, String::new()),
+            (7, text("Paramètres", "Settings")),
+            (8, text("Importer des favoris…", "Import bookmarks…")),
+            (0, String::new()),
+            (
+                9,
+                text("\u{00c0} propos d'Open Kitten", "About Open Kitten"),
+            ),
+            (10, text("Quitter", "Quit")),
+        ]
+    }
+
+    /// Shows the browser menu as a native popup under the mouse pointer.
+    fn open_menu(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, SetForegroundWindow,
+            TrackPopupMenu, MF_GRAYED, MF_SEPARATOR, MF_STRING, TPM_LEFTALIGN, TPM_RETURNCMD,
+            TPM_TOPALIGN,
+        };
+        let Some(hwnd) = self.window.get() else {
+            return;
+        };
+        let account = self.accounts.borrow().active_account().name.clone();
+        let menu = unsafe { CreatePopupMenu() };
+        if menu.is_null() {
+            return;
+        }
+        for (id, label) in Self::menu_entries(self.language.get(), &account) {
+            let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+            let flags = match id {
+                0 => MF_SEPARATOR,
+                u32::MAX => MF_STRING | MF_GRAYED,
+                _ => MF_STRING,
+            };
+            unsafe {
+                AppendMenuW(menu, flags, id as usize, wide.as_ptr());
+            }
+        }
+        let mut point = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut point);
+            SetForegroundWindow(hwnd);
+        }
+        let selected = unsafe {
+            TrackPopupMenu(
+                menu,
+                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
+                point.x,
+                point.y,
+                0,
+                hwnd,
+                std::ptr::null(),
+            )
+        };
+        unsafe {
+            DestroyMenu(menu);
+        }
+        self.run_menu_action(selected as u32);
+    }
+
+    /// Runs the action chosen in the native menu.
+    fn run_menu_action(&self, id: u32) {
+        match id {
+            1 => self.show_accounts(),
+            2 => self.open_tab("kitten://home"),
+            3 => Self::spawn_private(),
+            4 => self.show_history(),
+            5 => self.show_downloads(),
+            6 => self.show_bookmarks(),
+            7 => self.show_settings(),
+            8 => self.import_bookmarks(),
+            9 => self.about(),
+            10 => quit(),
+            _ => {}
+        }
+    }
+
     fn about(&self) {
         if let Some(hwnd) = self.window.get() {
             let message: Vec<u16> =
@@ -1513,6 +1621,7 @@ impl App {
             "menu" => {
                 let action = value.get("action").and_then(|v| v.as_str()).unwrap_or("");
                 match action {
+                    "open" => self.open_menu(),
                     "newtab" => self.open_tab("kitten://home"),
                     "private" => Self::spawn_private(),
                     "history" => self.show_history(),
@@ -2223,6 +2332,34 @@ mod tests {
         assert_eq!(parsed.1, "Bonjour le monde");
         assert!(parse_extraction::<()>(Ok("\"null\"".to_owned())).is_none());
         assert!(parse_extraction::<()>(Err(())).is_none());
+    }
+
+    #[test]
+    fn the_menu_is_localized_and_keeps_stable_ids() {
+        let french = App::menu_entries(UiLanguage::French, "Principal");
+        assert!(french
+            .iter()
+            .any(|(_, label)| label.contains("Gérer les comptes")));
+        assert!(french
+            .iter()
+            .any(|(_, label)| label.starts_with("Nouvel onglet\tCtrl+T")));
+        assert!(french
+            .iter()
+            .any(|(_, label)| label.contains("Compte · Principal")));
+        let english = App::menu_entries(UiLanguage::English, "Work");
+        assert!(english
+            .iter()
+            .any(|(_, label)| label.contains("Manage accounts")));
+        assert!(english
+            .iter()
+            .any(|(_, label)| label.contains("Account · Work")));
+        let mut ids: Vec<u32> = french
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| *id != 0)
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, u32::MAX]);
     }
 
     #[test]

@@ -74,26 +74,18 @@ pub fn state_json(state: &ChromeState<'_>) -> String {
 
 /// Every label the chrome shows, keyed by its template token.
 const CHROME_LABELS: [(&str, &str, &str); 24] = [
-    ("%C_BACK%", "Retour (Alt+←)", "Back (Alt+←)"),
-    ("%C_FWD%", "Suivant (Alt+→)", "Forward (Alt+→)"),
-    ("%C_RELOAD%", "Actualiser (F5)", "Reload (F5)"),
+    ("%C_BACK%", "Retour", "Back"),
+    ("%C_FWD%", "Suivant", "Forward"),
+    ("%C_RELOAD%", "Actualiser", "Reload"),
     ("%C_HOME%", "Accueil", "Home"),
     (
         "%C_PROMPT%",
         "Rechercher avec %ENGINE% ou saisir une adresse",
         "Search with %ENGINE% or type an address",
     ),
-    (
-        "%C_STAR%",
-        "Ajouter aux favoris (Ctrl+D)",
-        "Bookmark this page (Ctrl+D)",
-    ),
+    ("%C_STAR%", "Ajouter aux favoris", "Bookmark this page"),
     ("%C_SHIELD%", "Bouclier Open Kitten", "Open Kitten Shields"),
-    (
-        "%C_FIND%",
-        "Rechercher dans la page (Ctrl+F)",
-        "Find in page (Ctrl+F)",
-    ),
+    ("%C_FIND%", "Rechercher dans la page", "Find in page"),
     (
         "%C_DOWNLOADS%",
         "Téléchargements (Ctrl+J)",
@@ -101,13 +93,9 @@ const CHROME_LABELS: [(&str, &str, &str); 24] = [
     ),
     ("%C_MENU%", "Menu", "Menu"),
     ("%C_FINDTEXT%", "Rechercher dans la page", "Find in page"),
-    (
-        "%C_PREV%",
-        "Précédent (Maj+Entrée)",
-        "Previous (Shift+Enter)",
-    ),
-    ("%C_NEXT%", "Suivant (Entrée)", "Next (Enter)"),
-    ("%C_CLOSE%", "Fermer (Échap)", "Close (Esc)"),
+    ("%C_PREV%", "Précédent", "Previous"),
+    ("%C_NEXT%", "Suivant", "Next"),
+    ("%C_CLOSE%", "Fermer", "Close"),
     ("%C_NEWTAB%", "Nouvel onglet", "New tab"),
     (
         "%C_PRIVATEWIN%",
@@ -187,30 +175,21 @@ padding:5px 9px;color:var(--text);font-size:12.5px;outline:0}
 .findbar button{background:transparent;border:0;color:var(--muted);cursor:pointer;font-size:13px;
 width:22px;height:22px;border-radius:5px}
 .findbar button:hover{background:rgba(255,255,255,.1);color:var(--text)}
-.menu{position:absolute;top:86px;right:10px;width:232px;background:#262a34;border:1px solid var(--border);
-border-radius:11px;box-shadow:0 16px 38px rgba(0,0,0,.55);display:none;z-index:30;overflow:hidden;padding:5px}
-.menu.on{display:block}
-.mi{display:flex;justify-content:space-between;align-items:center;padding:8px 11px;font-size:12.5px;
-border-radius:7px;cursor:pointer;color:var(--text)}
-.mi:hover{background:rgba(255,255,255,.09)}
-.mi kbd{font:inherit;font-size:10.5px;color:var(--muted)}
-.sep{height:1px;background:var(--border);margin:5px 4px}
-.acctline{padding:7px 11px 4px;font-size:10.5px;letter-spacing:.5px;color:var(--muted);text-transform:uppercase}
 </style></head><body>
 <div class="chrome">
   <div class="tabs" id="tabs"></div>
   <div class="toolbar">
-    <button class="nav" id="back" title="%C_BACK%">&#8592;</button>
-    <button class="nav" id="fwd" title="%C_FWD%">&#8594;</button>
-    <button class="nav" id="reload" title="%C_RELOAD%">&#8635;</button>
+    <button class="nav" id="back" title="%C_BACK% (Alt+←)">&#8592;</button>
+    <button class="nav" id="fwd" title="%C_FWD% (Alt+→)">&#8594;</button>
+    <button class="nav" id="reload" title="%C_RELOAD% (F5)">&#8635;</button>
     <button class="nav" id="home" title="%C_HOME%">&#8962;</button>
     <div class="urlbar">
       <input id="url" placeholder="%C_PROMPT%" spellcheck="false">
-      <span class="ic" id="star" title="%C_STAR%">&#9734;</span>
+      <span class="ic" id="star" title="%C_STAR% (Ctrl+D)">&#9734;</span>
       <span class="ic shield" id="shield" title="%C_SHIELD%"><span>&#9952;</span><b class="badge" id="badge" style="display:none">0</b></span>
     </div>
-    <button class="nav" id="find" title="%C_FIND%">&#9906;</button>
-    <button class="nav" id="downloads" title="%C_DOWNLOADS%">&#8681;</button>
+    <button class="nav" id="find" title="%C_FIND% (Ctrl+F)">&#9906;</button>
+    <button class="nav" id="downloads" title="%C_DOWNLOADS% (Ctrl+J)">&#8681;</button>
     <button class="nav" id="menu-btn" title="%C_MENU%">&#9776;</button>
   </div>
   <div class="bookmarks" id="bookmarks"></div>
@@ -218,26 +197,9 @@ border-radius:7px;cursor:pointer;color:var(--text)}
 <div class="findbar" id="findbar">
   <input id="findtext" placeholder="%C_FINDTEXT%" spellcheck="false">
   <span class="cnt" id="findcount"></span>
-  <button id="findprev" title="%C_PREV%">&#8593;</button>
-  <button id="findnext" title="%C_NEXT%">&#8595;</button>
-  <button id="findclose" title="%C_CLOSE%">&#10005;</button>
-</div>
-<div class="menu" id="menu">
-  <div class="acctline" id="acctline"></div>
-  <div class="mi" data-a="accounts">%C_ACCOUNTS%</div>
-  <div class="sep"></div>
-  <div class="mi" data-a="newtab">%C_NEWTAB%<kbd>Ctrl+T</kbd></div>
-  <div class="mi" data-a="private">%C_PRIVATEWIN%<kbd>Ctrl+Maj+N</kbd></div>
-  <div class="sep"></div>
-  <div class="mi" data-a="history">%C_HISTORY%<kbd>Ctrl+H</kbd></div>
-  <div class="mi" data-a="downloads">%C_DL%<kbd>Ctrl+J</kbd></div>
-  <div class="mi" data-a="bookmarks">%C_BOOKMARKS%</div>
-  <div class="sep"></div>
-  <div class="mi" data-a="settings">%C_SETTINGS%</div>
-  <div class="mi" data-a="import">%C_IMPORT%</div>
-  <div class="sep"></div>
-  <div class="mi" data-a="about">%C_ABOUT%</div>
-  <div class="mi" data-a="quit">%C_QUIT%</div>
+  <button id="findprev" title="%C_PREV% (Maj+Entrée)">&#8593;</button>
+  <button id="findnext" title="%C_NEXT% (Entrée)">&#8595;</button>
+  <button id="findclose" title="%C_CLOSE% (Échap)">&#10005;</button>
 </div>
 <script>
 function post(o){window.chrome.webview.postMessage(o)}
@@ -249,8 +211,6 @@ var state={tabs:[],bookmarks:[]};
 function render(s){
   if(!s||!s.tabs)return;
   state=s;
-  var acct=document.getElementById('acctline');
-  if(acct)acct.textContent=s.account?(T.account+' \u00b7 '+s.account):'';
   var tabs=document.getElementById('tabs');
   tabs.innerHTML='';
   (s.tabs||[]).forEach(function(t,i){
@@ -311,7 +271,6 @@ function closeFind(){
 window.__kittenOpenFind=openFind;
 // Ask the shell for the first state as soon as the chrome document is alive.
 post({cmd:'ready'});
-var menu=document.getElementById('menu');
 document.getElementById('back').onclick=function(){post({cmd:'back'})};
 document.getElementById('fwd').onclick=function(){post({cmd:'forward'})};
 document.getElementById('reload').onclick=function(){post({cmd:'reload'})};
@@ -320,9 +279,7 @@ document.getElementById('star').onclick=function(){post({cmd:'star'})};
 document.getElementById('shield').onclick=function(){post({cmd:'shield'})};
 document.getElementById('find').onclick=openFind;
 document.getElementById('downloads').onclick=function(){post({cmd:'menu',action:'downloads'})};
-document.getElementById('menu-btn').onclick=function(ev){ev.stopPropagation();menu.classList.toggle('on')};
-document.addEventListener('click',function(ev){if(!menu.contains(ev.target))menu.classList.remove('on')});
-menu.querySelectorAll('.mi').forEach(function(m){m.onclick=function(){menu.classList.remove('on');post({cmd:'menu',action:m.dataset.a})}});
+document.getElementById('menu-btn').onclick=function(){post({cmd:'menu',action:'open'})};
 document.getElementById('url').addEventListener('keydown',function(ev){
   if(ev.key==='Enter'){post({cmd:'navigate',url:this.value})}
   if(ev.key==='Escape'){this.value=state.url||'';this.blur()}
@@ -339,7 +296,7 @@ document.getElementById('findclose').onclick=closeFind;
 document.addEventListener('keydown',function(ev){
   if((ev.ctrlKey||ev.metaKey)&&ev.key.toLowerCase()==='l'){ev.preventDefault();var u=document.getElementById('url');u.focus();u.select()}
   if((ev.ctrlKey||ev.metaKey)&&ev.key.toLowerCase()==='f'){ev.preventDefault();openFind()}
-  if(ev.key==='Escape'){menu.classList.remove('on');var f=document.getElementById('findbar');if(f.classList.contains('on'))closeFind()}
+  if(ev.key==='Escape'){var f=document.getElementById('findbar');if(f.classList.contains('on'))closeFind()}
 });
 </script></body></html>"#;
     let mut page = TEMPLATE.to_owned();
@@ -432,6 +389,14 @@ mod tests {
         assert!(!page.contains("%ENGINE%"));
         assert!(!page.contains("%C_"), "no label token left");
         assert!(!page.contains("%STRINGS%"), "strings injected");
+        assert!(
+            page.contains("cmd:'menu',action:'open'"),
+            "the menu button asks the shell for a native popup"
+        );
+        assert!(
+            !page.contains("querySelectorAll('.mi')"),
+            "no clipped dropdown"
+        );
         assert!(page.contains("window.chrome.webview"));
     }
 
@@ -443,8 +408,9 @@ mod tests {
         assert!(!page.contains("Nouvel onglet"));
         assert!(!page.contains("Rechercher dans la page"));
         let german = html(false, "Kitten Search", UiLanguage::German);
-        assert!(german.contains("Einstellungen"));
-        assert!(german.contains("Neuer Tab"));
+        assert!(german.contains("Zur\u{00fc}ck"), "translated back button");
+        assert!(german.contains("Neu laden"), "translated reload button");
+        assert!(!german.contains("Actualiser"));
     }
 
     #[test]
@@ -465,7 +431,8 @@ mod tests {
             account: "Travail",
         });
         assert!(json.contains("\"account\":\"Travail\""), "{json}");
-        assert!(html(false, "Kitten Search", UiLanguage::French).contains("acctline"));
+        // The menu is a native popup now, so the chrome no longer embeds one.
+        assert!(!html(false, "Kitten Search", UiLanguage::French).contains("id=\"menu\""));
     }
 
     #[test]

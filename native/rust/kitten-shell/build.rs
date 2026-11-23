@@ -12,7 +12,10 @@ use std::path::PathBuf;
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let webview2_lib_dir = manifest_dir.join("../../../third_party/webview2/build/native/x64");
-    println!("cargo:rustc-link-search=native={}", webview2_lib_dir.display());
+    println!(
+        "cargo:rustc-link-search=native={}",
+        webview2_lib_dir.display()
+    );
 
     // OUT_DIR = <target>/<profile>/build/<package>-<hash>/out, so three parents
     // up is the profile directory that receives the executable.

@@ -26,10 +26,15 @@ Interface (HTML/CSS chrome rendered in its own WebView2 view):
 
 Behaviour:
 
-- **Kitten Search is the default engine** and the hero of the new-tab page. The
-  address bar searches with the selected engine; bare hosts are upgraded to
-  HTTPS. Other engines (Brave Search, Qwant, DuckDuckGo) stay selectable in
-  settings, which also shows the active endpoint.
+- **Kitten Search is the default engine and it is local.** Queries are answered
+  on this machine from an index shipped inside the executable (about 60 curated
+  sites) that grows with the pages you visit and the bookmarks you save, so
+  `kitten://search?q=…` never leaves the computer. Results are ranked by title,
+  host, tags and description with accent folding, prefix matching and a boost
+  for pages you already use; `kitten://index` shows and clears what the engine
+  knows. The address bar searches with the selected engine; bare hosts are
+  upgraded to HTTPS. Other engines (Brave Search, Qwant, DuckDuckGo) stay
+  selectable in settings, which also shows the active endpoint.
 - Tracker hosts are blocked before the request leaves the browser, and HTTPS to
   HTTP redirects are refused. Ten languages in the built-in pages, French or
   English in the chrome.
@@ -67,14 +72,15 @@ native/rust/target/release/open-kitten.exe
 Verification that works without a desktop (used by CI):
 
 ```powershell
-native/rust/target/release/open-kitten.exe --self-test   # 12 checks, exit 0 on success
+native/rust/target/release/open-kitten.exe --self-test   # 13 checks, exit 0 on success
 ```
 
 `--self-test` checks the URL policy, tracker matching, tracking-parameter
-stripping, HTTPS-downgrade refusal, the 5 MiB Safe View limit, the default
-search engine and endpoint, address-input resolution, session caps, preference
-defaults, the WebView2 runtime, the packaged loader DLL and a profile-store
-round trip. It exits non-zero and prints the failing check otherwise.
+stripping, HTTPS-downgrade refusal, the 5 MiB Safe View limit, the local search
+engine and its endpoint, offline index answers, address-input resolution,
+session caps, preference defaults, the WebView2 runtime, the packaged loader DLL
+and a profile-store round trip. It exits non-zero and prints the failing check
+otherwise.
 
 Optional smoke tests (need a desktop session):
 
@@ -101,7 +107,8 @@ native/rust/kitten-shell/src/
     safeview_async.rs  off-thread Safe View fetch + render
     policy.rs          navigation and resource policy
     fetch.rs, net.rs   Safe View fetch policy and transport
-    search.rs          engine table, Kitten Search endpoint, query URLs
+    search.rs          engine table, local Kitten Search endpoint, query codecs
+    local_search.rs    bundled local index, visit/bookmark ingestion, ranking
     store.rs, prefs.rs, session.rs, history.rs, profile.rs, localization.rs
 native/rust/kitten-engine/     HTML parser, CSS, layout, URL policy (no deps)
 native/rust/security_core/     tracker host/parameter filtering

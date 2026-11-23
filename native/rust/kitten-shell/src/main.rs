@@ -12,13 +12,14 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use kitten_shell::{
     bookmarks_page, chrome, downloads, error_page, evaluate_navigation, evaluate_resource,
     extract_urls, history_page, home_page, human_size, import_bookmarks, language_code,
-    language_from_code, normalized_search_engine, privacy_page, resolve_input, search_engine_name,
-    selfcheck, settings_page, DownloadRow, History, NavigationDecision, Session, SessionTab, Store,
+    language_from_code, local_search::Index, local_search::Origin, normalized_search_engine,
+    privacy_page, resolve_input, search_engine_name, search_page, search_url, selfcheck,
+    settings_page, DownloadRow, History, NavigationDecision, Session, SessionTab, Store,
     UiLanguage,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
@@ -94,6 +95,7 @@ struct App {
     history: Rc<RefCell<History>>,
     bookmarks: Rc<RefCell<Vec<String>>>,
     downloads: Rc<RefCell<Vec<DownloadItem>>>,
+    index: Rc<RefCell<Index>>,
 }
 
 /// Unix epoch seconds as a string.
@@ -209,6 +211,22 @@ fn set_view_scripts(view: &WebView, enabled: bool) {
 /// `true` when Ctrl is physically down (WebView2 does not report modifiers).
 fn ctrl_down() -> bool {
     unsafe { GetAsyncKeyState(VK_CONTROL as i32) < 0 }
+}
+
+/// The local query carried by a `kitten://search` address, if it is one.
+fn local_search_query(page: &str) -> Option<String> {
+    let rest = page.strip_prefix("kitten://search")?;
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    if rest.is_empty() {
+        return Some(String::new());
+    }
+    let rest = rest.strip_prefix('?')?;
+    for pair in rest.split('&') {
+        if let Some(value) = pair.strip_prefix("q=") {
+            return Some(kitten_shell::percent_decode(value));
+        }
+    }
+    Some(String::new())
 }
 
 /// Short label for a tab before the page reports its title.
@@ -396,6 +414,10 @@ impl App {
         }
         if id == self.active_tab_id() {
             *self.title.borrow_mut() = title.to_owned();
+        }
+        // A meaningful title makes the page findable in the local engine.
+        if let Some(url) = self.tab(id).map(|tab| tab.url) {
+            self.index_title(&url, title);
         }
         // Background tabs still show their title in the strip.
         self.push();
@@ -694,6 +716,54 @@ impl App {
         self.show("kitten://bookmarks", &html);
     }
 
+    fn show_index(&self) {
+        let html = kitten_shell::index_page(self.language.get(), &self.index.borrow());
+        self.show("kitten://index", &html);
+    }
+
+    /// Answers a query from the local index and renders the results page.
+    fn run_local_search(&self, query: &str) {
+        let started = Instant::now();
+        let (html, hits) = {
+            let index = self.index.borrow();
+            let hits = index.search(query, kitten_shell::MAX_RESULTS);
+            let elapsed = started.elapsed().as_millis();
+            let html = search_page(self.language.get(), query, &index, &hits, elapsed);
+            (html, hits.len())
+        };
+        let address = search_url("kitten", query);
+        self.show(&address, &html);
+        stage(&format!("local search {query:?}: {hits} hits"));
+    }
+
+    /// Saves the index after a change (never in a private window).
+    fn save_index(&self) {
+        if self.private {
+            return;
+        }
+        let _ = self.store.save_search_index(&self.index.borrow());
+    }
+
+    fn index_visit(&self, url: &str, title: &str) {
+        if self.private {
+            return;
+        }
+        let changed = self.index.borrow_mut().record_visit(url, title);
+        if changed {
+            self.save_index();
+        }
+    }
+
+    fn index_title(&self, url: &str, title: &str) {
+        if self.private {
+            return;
+        }
+        let changed = self.index.borrow_mut().record_title(url, title);
+        if changed {
+            self.save_index();
+        }
+    }
+
     fn download_rows(&self) -> Vec<DownloadRow> {
         self.downloads
             .borrow()
@@ -764,10 +834,15 @@ impl App {
 
     /// Handles a `kitten://` page. Returns `false` when the URL is unknown.
     fn internal(&self, page: &str) -> bool {
+        if let Some(query) = local_search_query(page) {
+            self.run_local_search(&query);
+            return true;
+        }
         let lower = page.trim_end_matches('/').to_ascii_lowercase();
         let language = self.language.get();
         if lower == "kitten://home" {
-            let html = home_page(language, self.private, &self.engine.borrow(), "");
+            let indexed = self.index.borrow().len();
+            let html = home_page(language, self.private, &self.engine.borrow(), indexed);
             self.show("kitten://home", &html);
             return true;
         }
@@ -790,6 +865,19 @@ impl App {
         }
         if lower == "kitten://bookmarks" {
             self.show_bookmarks();
+            return true;
+        }
+        if lower == "kitten://index" {
+            self.show_index();
+            return true;
+        }
+        if lower == "kitten://action/forgetvisits" {
+            self.index
+                .borrow_mut()
+                .sites
+                .retain(|site| site.origin != Origin::Bundled);
+            self.save_index();
+            self.show_index();
             return true;
         }
         if lower == "kitten://import" {
@@ -1018,9 +1106,11 @@ impl App {
                 Some(index) => {
                     bookmarks.remove(index);
                 }
-                None => bookmarks.push(url),
+                None => bookmarks.push(url.clone()),
             }
         }
+        self.index.borrow_mut().record_bookmark(&url);
+        self.save_index();
         self.persist();
         self.push();
     }
@@ -1057,6 +1147,7 @@ impl App {
         let _ = self.store.save_bookmarks(&self.bookmarks.borrow());
         let session = Session::from_tabs(&self.session_tabs(), self.active_index());
         let _ = self.store.save_session(&session);
+        let _ = self.store.save_search_index(&self.index.borrow());
     }
 
     /// Runs `action` against the active tab's controller.
@@ -1289,6 +1380,7 @@ fn install_tab_handlers(
                 ) {
                     NavigationDecision::Allow => {
                         app.set_tab_url(tab_id, &target);
+                        app.index_visit(&target, "");
                         app.history.borrow_mut().record(
                             &target,
                             &app.title.borrow(),
@@ -1447,6 +1539,35 @@ fn install_tab_handlers(
                 }
             }
         }) {
+            registrations.push(registration);
+        }
+    }
+
+    // Internal pages ask for a local search through a message, so the default
+    // engine works even if a custom scheme cannot be navigated to directly.
+    {
+        let app = app.clone();
+        if let Ok(registration) =
+            view.on_web_message_received(move |args: WebMessageReceivedArgs| {
+                let current = app.tab(tab_id).map(|tab| tab.url).unwrap_or_default();
+                if !current.starts_with("kitten://") || tab_id != app.active_tab_id() {
+                    return;
+                }
+                let Ok(value) =
+                    serde_json::from_str::<serde_json::Value>(&args.web_message_as_json())
+                else {
+                    return;
+                };
+                if value.get("cmd").and_then(|field| field.as_str()) != Some("search") {
+                    return;
+                }
+                let query = value
+                    .get("q")
+                    .and_then(|field| field.as_str())
+                    .unwrap_or("");
+                app.run_local_search(query);
+            })
+        {
             registrations.push(registration);
         }
     }
@@ -1816,6 +1937,9 @@ fn main() -> windows_webview::Result<()> {
         history: Rc::new(RefCell::new(store.load_history())),
         bookmarks: Rc::new(RefCell::new(store.load_bookmarks())),
         downloads: Rc::new(RefCell::new(Vec::new())),
+        index: Rc::new(RefCell::new(
+            store.load_search_index().merged_with_bundled(),
+        )),
     };
 
     let mut registrations = Vec::new();
@@ -1842,6 +1966,16 @@ fn main() -> windows_webview::Result<()> {
 
     app.layout();
     app.push();
+
+    // `--search=query` opens a local result page, which also makes the engine
+    // verifiable from a script.
+    if let Some(query) = arguments
+        .iter()
+        .find_map(|argument| argument.strip_prefix("--search="))
+    {
+        let address = search_url("kitten", query);
+        app.navigate(&address);
+    }
 
     run();
     drop(registrations);

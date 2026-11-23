@@ -1,10 +1,12 @@
 //! Search-engine selection and query URL building.
 //!
-//! Kitten Search is the project engine and the default. Other engines stay
-//! selectable, and none of them receives anything except the query itself.
+//! Kitten Search is the project engine and the default, and it is local: a
+//! query becomes a `kitten://search` page answered from the bundled index, so
+//! nothing leaves the machine. The other engines stay selectable, and none of
+//! them receives anything except the query itself.
 
-/// The project search engine endpoint.
-pub const KITTEN_SEARCH_ENDPOINT: &str = "https://kitten-search.aichramale.chatgpt.site/";
+/// The project search engine endpoint (an internal, local page).
+pub const KITTEN_SEARCH_ENDPOINT: &str = "kitten://search";
 
 /// Every selectable engine, project engine first.
 pub const ENGINES: [&str; 4] = ["kitten", "brave", "qwant", "duckduckgo"];
@@ -54,6 +56,33 @@ pub fn percent_encode(input: &str) -> String {
     output
 }
 
+/// Decodes a percent-encoded query (`%20`, `%C3%A9`, `+`).
+pub fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut output: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'%'
+            && index + 2 < bytes.len()
+            && bytes[index + 1].is_ascii_hexdigit()
+            && bytes[index + 2].is_ascii_hexdigit()
+        {
+            let high = (bytes[index + 1] as char).to_digit(16).unwrap_or(0) as u8;
+            let low = (bytes[index + 2] as char).to_digit(16).unwrap_or(0) as u8;
+            output.push(high * 16 + low);
+            index += 3;
+        } else if byte == b'+' {
+            output.push(b' ');
+            index += 1;
+        } else {
+            output.push(byte);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&output).into_owned()
+}
+
 /// Builds a search URL for `query` using `engine`.
 pub fn search_url(engine: &str, query: &str) -> String {
     format!("{}?q={}", search_endpoint(engine), percent_encode(query))
@@ -97,11 +126,26 @@ mod tests {
     }
 
     #[test]
-    fn search_url_uses_the_selected_engine() {
+    fn the_project_engine_is_local() {
+        assert_eq!(search_endpoint("kitten"), "kitten://search");
+        assert!(KITTEN_SEARCH_ENDPOINT.starts_with("kitten://"));
         assert_eq!(
             search_url("kitten", "navigateur privé"),
-            "https://kitten-search.aichramale.chatgpt.site/?q=navigateur%20priv%C3%A9"
+            "kitten://search?q=navigateur%20priv%C3%A9"
         );
+    }
+
+    #[test]
+    fn queries_round_trip_through_percent_encoding() {
+        for query in ["kitten browser", "météo paris", "a+b=c", "100% rust", ""] {
+            assert_eq!(percent_decode(&percent_encode(query)), query);
+        }
+        assert_eq!(percent_decode("kitten+browser"), "kitten browser");
+        assert_eq!(percent_decode("%zz"), "%zz");
+    }
+
+    #[test]
+    fn search_url_uses_the_selected_engine() {
         assert_eq!(
             search_url("duckduckgo", "kitten browser"),
             "https://duckduckgo.com/?q=kitten%20browser"

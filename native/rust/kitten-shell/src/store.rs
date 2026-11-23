@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::history::History;
+use crate::local_search::Index;
 use crate::prefs::Preferences;
 use crate::session::Session;
 
@@ -13,6 +14,7 @@ const PREFS_FILE: &str = "prefs.json";
 const HISTORY_FILE: &str = "history.json";
 const BOOKMARKS_FILE: &str = "bookmarks.json";
 const SESSION_FILE: &str = "session.json";
+const SEARCH_INDEX_FILE: &str = "search-index.json";
 
 /// A per-profile persistence store.
 #[derive(Debug, Clone)]
@@ -73,6 +75,15 @@ impl Store {
 
     pub fn save_session(&self, session: &Session) -> std::io::Result<()> {
         self.write(SESSION_FILE, session)
+    }
+
+    /// The local search index; an empty one means "seed it from the catalogue".
+    pub fn load_search_index(&self) -> Index {
+        self.read(SEARCH_INDEX_FILE).unwrap_or_default()
+    }
+
+    pub fn save_search_index(&self, index: &Index) -> std::io::Result<()> {
+        self.write(SEARCH_INDEX_FILE, index)
     }
 }
 

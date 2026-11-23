@@ -24,7 +24,8 @@ implementation only; `cargo` never builds it.
 | `selfcheck.rs` | headless `--self-test` |
 | `safeview_async.rs` | worker-thread Safe View fetch, timer polled render |
 | `policy.rs`, `fetch.rs`, `net.rs` | navigation/resource policy, fetch limits, HTTP |
-| `search.rs` | engine table and Kitten Search endpoint |
+| `search.rs` | engine table, local `kitten://search` endpoint, query codecs |
+| `local_search.rs` | bundled local index, visit/bookmark ingestion, ranking |
 | `store.rs`, `prefs.rs`, `session.rs`, `history.rs`, `profile.rs` | persistence |
 | `localization.rs` | ten languages for built-in pages |
 | `reader.rs`, `safe_view.rs` | sanitized reader output |

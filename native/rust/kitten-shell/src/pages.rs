@@ -36,6 +36,15 @@ fn template(source: &str, values: &[(&str, String)]) -> String {
     output
 }
 
+/// Makes a search form ask the shell for a local search, so the default engine
+/// works even when a custom-scheme form navigation is refused.
+const SEARCH_FORM_SCRIPT: &str = r#"<script>
+(function(){var f=document.querySelector('form');
+if(!f||!window.chrome||!window.chrome.webview)return;
+f.addEventListener('submit',function(e){var i=f.querySelector('input[name=q]');
+if(!i)return;e.preventDefault();window.chrome.webview.postMessage({cmd:'search',q:i.value})})})();
+</script>"#;
+
 const PAGE_STYLE: &str = r#":root{color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;background:#101116;color:#eef0f6;font-family:"Segoe UI",Inter,Arial,sans-serif;line-height:1.5}
@@ -59,28 +68,44 @@ pub fn home_page(
     language: UiLanguage,
     private_mode: bool,
     search_engine: &str,
-    _logo_source: &str,
+    indexed: usize,
 ) -> String {
     let provider = search_engine_name(search_engine);
+    let local = search_engine == "kitten";
     let endpoint = escape(search_endpoint(search_engine));
     let prompt = ui_text(language, "Rechercher avec %1", "Search with %1").replace("%1", provider);
     let button = ui_text(language, "Rechercher", "Search");
-    let tagline = ui_text(
-        language,
-        "Navigateur Rust, sans télémétrie. Recherche propulsée par %1.",
-        "Rust browser, no telemetry. Search powered by %1.",
-    )
-    .replace("%1", provider);
+    let tagline = if local {
+        ui_text(
+            language,
+            "Navigateur Rust, sans télémétrie. Kitten Search tourne ici : %1 sites indexés, aucune requête ne quitte cet ordinateur.",
+            "Rust browser, no telemetry. Kitten Search runs here: %1 indexed sites, no query leaves this computer.",
+        )
+        .replace("%1", &indexed.to_string())
+    } else {
+        ui_text(
+            language,
+            "Navigateur Rust, sans télémétrie. Recherche propulsée par %1.",
+            "Rust browser, no telemetry. Search powered by %1.",
+        )
+        .replace("%1", provider)
+    };
     let mode = if private_mode {
         ui_text(language, "Fenêtre privée", "Private window")
     } else {
         ui_text(language, "Navigation protégée", "Protected browsing")
     };
+    let kitten_description = if local {
+        ui_text(language, "Moteur local, %1 sites", "Local engine, %1 sites")
+            .replace("%1", &indexed.to_string())
+    } else {
+        ui_text(language, "Moteur du projet", "Project engine").to_owned()
+    };
     let links = [
         (
             endpoint.clone(),
             ui_text(language, "Recherche Kitten", "Kitten Search"),
-            ui_text(language, "Moteur du projet", "Project engine"),
+            kitten_description,
         ),
         (
             "https://github.com/eldex0/Open-Kitten".to_owned(),
@@ -99,6 +124,15 @@ pub fn home_page(
                 language,
                 "Moteur, langue, options",
                 "Engine, language, options",
+            ),
+        ),
+        (
+            "kitten://index".to_owned(),
+            ui_text(language, "Index local", "Local index"),
+            ui_text(
+                language,
+                "Ce que le moteur connaît",
+                "What the engine knows",
             ),
         ),
         (
@@ -168,6 +202,7 @@ border:1px solid #2b3040;color:#eef0f6;font-size:13.5px}
 <form action="%ENDPOINT%" method="get"><input name="q" autofocus autocomplete="off" placeholder="%PROMPT%"><button type="submit">%BUTTON%</button></form>
 <div class="grid">%CARDS%</div>
 <p class="note">%CARD% · %MODE% · Rust + WebView2</p>
+%FORM%
 </main></body></html>"#,
         &[
             ("%TAGLINE%", escape(&tagline)),
@@ -177,6 +212,7 @@ border:1px solid #2b3040;color:#eef0f6;font-size:13.5px}
             ("%CARDS%", cards),
             ("%CARD%", escape(&private_card)),
             ("%MODE%", escape(&mode)),
+            ("%FORM%", SEARCH_FORM_SCRIPT.to_owned()),
         ],
     )
 }
@@ -524,6 +560,246 @@ input::placeholder{color:#6f7789}.row{border-bottom:1px solid #242936;padding:11
     )
 }
 
+/// Wraps the query tokens of an already escaped snippet in `<mark>`.
+fn highlight(escaped: &str, tokens: &[String]) -> String {
+    if tokens.is_empty() || escaped.is_empty() {
+        return escaped.to_owned();
+    }
+    let haystack = escaped.to_ascii_lowercase();
+    let mut marks: Vec<(usize, usize)> = Vec::new();
+    for token in tokens {
+        let needle = token.to_ascii_lowercase();
+        if needle.is_empty() {
+            continue;
+        }
+        let mut start = 0usize;
+        while let Some(offset) = haystack[start..].find(&needle) {
+            let begin = start + offset;
+            let end = begin + needle.len();
+            if !marks
+                .iter()
+                .any(|(left, right)| begin < *right && end > *left)
+            {
+                marks.push((begin, end));
+            }
+            start = end;
+        }
+    }
+    if marks.is_empty() {
+        return escaped.to_owned();
+    }
+    marks.sort_unstable();
+    let mut output = String::with_capacity(escaped.len() + marks.len() * 17);
+    let mut cursor = 0usize;
+    for (begin, end) in marks {
+        if begin < cursor || end > escaped.len() {
+            continue;
+        }
+        output.push_str(&escaped[cursor..begin]);
+        output.push_str("<mark>");
+        output.push_str(&escaped[begin..end]);
+        output.push_str("</mark>");
+        cursor = end;
+    }
+    output.push_str(&escaped[cursor..]);
+    output
+}
+
+/// Builds the local results page (`kitten://search?q=`).
+pub fn search_page(
+    language: UiLanguage,
+    query: &str,
+    index: &crate::local_search::Index,
+    hits: &[crate::local_search::Hit],
+    elapsed_ms: u128,
+) -> String {
+    let tokens = crate::local_search::tokenize(query);
+    let mut rows = String::new();
+    for (position, hit) in hits.iter().enumerate() {
+        let badge = if hit.personal {
+            "<span class='badge'>CONNU</span>"
+        } else {
+            ""
+        };
+        rows.push_str(&format!(
+            "<article class='res'><div class='rk'>{number}</div><div><a class='rt' href='{url}'>{title}</a>{badge}\
+             <div class='ru'>{host} · <span class='path'>{url}</span></div>\
+             <p class='rd'>{snippet}</p></div></article>",
+            number = position + 1,
+            url = escape(&hit.url),
+            title = escape(&hit.title),
+            badge = badge,
+            host = escape(&hit.host),
+            snippet = highlight(&escape(&hit.snippet), &tokens),
+        ));
+    }
+    let mut body = rows;
+    if hits.is_empty() {
+        let mut suggestions = String::new();
+        for site in index.suggestions(8) {
+            suggestions.push_str(&format!(
+                "<a class='opt' href='{}'>{}</a>",
+                escape(&site.url),
+                escape(&site.title),
+            ));
+        }
+        body = format!(
+            "<p class='empty'>{}</p><p class='stats'>{}</p><div class='sug'>{}</div>",
+            escape(&ui_text(
+                language,
+                "Aucun résultat local pour « %QUERY% ». L'index grandit à mesure que vous naviguez et enregistrez des favoris.",
+                "No local result for \"%QUERY%\". The index grows as you browse and save bookmarks.",
+            )
+            .replace("%QUERY%", query)),
+            escape(&ui_text(
+                language,
+                "Quelques sites connus :",
+                "Some known sites:"
+            )),
+            suggestions,
+        );
+    }
+    let stats = format!(
+        "{} · {} · {}",
+        ui_text(language, "moteur local", "local engine"),
+        ui_text(language, "%1 sites indexés", "%1 indexed sites")
+            .replace("%1", &index.len().to_string()),
+        ui_text(language, "%1 résultats en %2 ms", "%1 results in %2 ms")
+            .replace("%1", &hits.len().to_string())
+            .replace("%2", &elapsed_ms.to_string()),
+    );
+    template(
+        r#"<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Kitten Search</title><style>%STYLE%
+form.q{display:flex;gap:8px;margin:16px 0 6px}
+form.q input{flex:1;padding:11px 14px;border-radius:10px;border:1px solid #2f3546;background:#15171d;color:#eef0f6;font-size:14px;outline:0}
+form.q input:focus{border-color:#6b6bff}
+form.q button{border:0;border-radius:10px;background:#6b6bff;color:#fff;font-weight:700;padding:11px 18px;cursor:pointer}
+.stats{color:#8d95a9;font-size:12.5px;margin:8px 0 18px}
+.res{display:flex;gap:12px;border-bottom:1px solid #242936;padding:14px 0}
+.rk{width:22px;color:#5f6779;font-size:12px;padding-top:3px;text-align:right;flex:none}
+.rt{font-size:16px;font-weight:600;color:#c9cdff}
+.ru{color:#8d95a9;font-size:12px;word-break:break-all;margin:2px 0 6px}
+.path{color:#6f7789}
+.rd{margin:0;color:#c2c8d6;font-size:13.5px}
+mark{background:#3b3f7a;color:#fff;border-radius:3px;padding:0 2px}
+.badge{font-size:9px;font-weight:700;letter-spacing:.4px;color:#0f1015;background:#8b93ff;border-radius:999px;padding:2px 6px;margin-left:8px;vertical-align:2px}
+.empty{color:#aeb5c6;margin:18px 0 4px}
+.sug{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 0}
+</style></head><body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a>
+<h1>Kitten Search</h1>
+<form class="q" action="kitten://search" method="get"><input name="q" value="%QUERY%" autocomplete="off" autofocus><button type="submit">%BUTTON%</button></form>
+<p class="stats">%STATS%</p>
+%BODY%
+%FORM%
+</main></body></html>"#,
+        &[
+            ("%STYLE%", PAGE_STYLE.to_owned()),
+            (
+                "%BUTTON%",
+                escape(&ui_text(language, "Rechercher", "Search")),
+            ),
+            ("%STATS%", escape(&stats)),
+            ("%BODY%", body),
+            ("%QUERY%", escape(query)),
+            ("%FORM%", SEARCH_FORM_SCRIPT.to_owned()),
+        ],
+    )
+}
+
+/// Builds the local index page (`kitten://index`).
+pub fn index_page(language: UiLanguage, index: &crate::local_search::Index) -> String {
+    use crate::local_search::Origin;
+
+    let bundled = index
+        .sites
+        .iter()
+        .filter(|site| site.origin == Origin::Bundled)
+        .count();
+    let visited = index
+        .sites
+        .iter()
+        .filter(|site| site.origin == Origin::Visited)
+        .count();
+    let bookmarked = index
+        .sites
+        .iter()
+        .filter(|site| site.origin == Origin::Bookmark)
+        .count();
+    let mut personal: Vec<&crate::local_search::Site> = index
+        .sites
+        .iter()
+        .filter(|site| site.origin != Origin::Bundled)
+        .collect();
+    personal.sort_by(|left, right| {
+        right
+            .visits
+            .cmp(&left.visits)
+            .then_with(|| left.title.cmp(&right.title))
+    });
+    let mut rows = String::new();
+    for site in personal.iter().take(200) {
+        rows.push_str(&format!(
+            "<div class='row'><a class='title' href='{url}'>{title}</a><span class='meta'>{origin} · {visits}×</span><div class='url'>{url}</div></div>",
+            url = escape(&site.url),
+            title = escape(&site.title),
+            origin = if site.origin == Origin::Bookmark {
+                escape(&ui_text(language, "favori", "bookmark"))
+            } else {
+                escape(&ui_text(language, "visité", "visited"))
+            },
+            visits = site.visits,
+        ));
+    }
+    if rows.is_empty() {
+        rows = format!(
+            "<p class='empty'>{}</p>",
+            escape(&ui_text(
+                language,
+                "Rien de personnel pour l'instant : les pages visitées et les favoris apparaîtront ici.",
+                "Nothing personal yet: visited pages and bookmarks will show up here.",
+            ))
+        );
+    }
+    let summary = ui_text(
+        language,
+        "%1 sites au total : %2 fournis avec le navigateur, %3 visités, %4 favoris.",
+        "%1 sites in total: %2 shipped with the browser, %3 visited, %4 bookmarks.",
+    )
+    .replace("%1", &index.len().to_string())
+    .replace("%2", &bundled.to_string())
+    .replace("%3", &visited.to_string())
+    .replace("%4", &bookmarked.to_string());
+    template(
+        r#"<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>%TITLE%</title><style>%STYLE%
+.row{border-bottom:1px solid #242936;padding:11px 0;position:relative}
+.title{font-size:13.5px;font-weight:600}.meta{float:right;color:#7f879b;font-size:11.5px}
+.url{color:#8d95a9;font-size:12px;word-break:break-all}.empty{color:#8d95a9}
+</style></head><body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a>
+<h1>%TITLE%</h1><p class="lead">%SUMMARY%</p>%ROWS%
+<p class="lead" style="margin-top:22px"><a class="opt" href="kitten://action/forgetvisits">%FORGET%</a></p>
+</main></body></html>"#,
+        &[
+            (
+                "%TITLE%",
+                escape(&ui_text(language, "Index local", "Local index")),
+            ),
+            ("%STYLE%", PAGE_STYLE.to_owned()),
+            ("%SUMMARY%", escape(&summary)),
+            ("%ROWS%", rows),
+            (
+                "%FORGET%",
+                escape(&ui_text(
+                    language,
+                    "Oublier les pages visitées",
+                    "Forget visited pages",
+                )),
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,11 +810,14 @@ mod tests {
     }
 
     #[test]
-    fn home_page_puts_the_selected_engine_first() {
-        let page = home_page(UiLanguage::French, false, "kitten", "");
+    fn home_page_puts_the_local_engine_first() {
+        let page = home_page(UiLanguage::French, false, "kitten", 62);
         assert!(page.contains("Rechercher avec Kitten Search"));
-        assert!(page.contains("https://kitten-search.aichramale.chatgpt.site/"));
+        assert!(page.contains("kitten://search"));
+        assert!(page.contains("62 sites indexés"));
+        assert!(page.contains("Moteur local, 62 sites"));
         assert!(page.contains("Recherche Kitten"));
+        assert!(page.contains("action=\"kitten://search\""));
         for token in ["%TAGLINE%", "%ENDPOINT%", "%CARDS%", "%STYLE%"] {
             assert!(!page.contains(token), "unexpanded token {token}");
         }
@@ -546,10 +825,47 @@ mod tests {
 
     #[test]
     fn home_page_follows_the_engine_choice() {
-        let page = home_page(UiLanguage::English, true, "qwant", "");
+        let page = home_page(UiLanguage::English, true, "qwant", 0);
         assert!(page.contains("Search with Qwant"));
         assert!(page.contains("https://www.qwant.com/"));
         assert!(page.contains("Private window"));
+    }
+
+    #[test]
+    fn search_page_lists_ranked_hits_with_the_local_stats() {
+        let mut index = crate::local_search::Index::bundled();
+        index.record_visit("https://example.org/rust", "Mes notes Rust");
+        let hits = index.search("rust", 20);
+        let page = search_page(UiLanguage::French, "rust", &index, &hits, 2);
+        assert!(page.contains("Kitten Search"));
+        assert!(page.contains("moteur local"));
+        assert!(page.contains(&format!("{} sites indexés", index.len())));
+        assert!(page.contains("résultats en 2 ms"));
+        assert!(page.contains("value=\"rust\""));
+        assert!(page.contains("<mark>rust</mark>") || page.contains("Rust"));
+        assert!(page.contains("action=\"kitten://search\""));
+        assert!(!page.contains("%BODY%") && !page.contains("%QUERY%"));
+    }
+
+    #[test]
+    fn search_page_without_hits_suggests_known_sites_and_escapes_the_query() {
+        let index = crate::local_search::Index::bundled();
+        let page = search_page(UiLanguage::French, "<script>", &index, &[], 0);
+        assert!(page.contains("Aucun résultat local"));
+        assert!(page.contains("&lt;script&gt;"));
+        assert!(!page.contains("value=\"<script>\""));
+        assert!(page.contains("wikipedia.org"));
+    }
+
+    #[test]
+    fn index_page_counts_origins_and_lists_personal_sites() {
+        let mut index = crate::local_search::Index::bundled();
+        index.record_visit("https://mine.example/", "Mon site");
+        let page = index_page(UiLanguage::French, &index);
+        assert!(page.contains("Mon site"));
+        assert!(page.contains("visité"));
+        assert!(page.contains("sites au total"));
+        assert!(page.contains("kitten://action/forgetvisits"));
     }
 
     #[test]

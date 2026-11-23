@@ -80,21 +80,35 @@ pub fn pure_checks() -> Vec<Check> {
     ));
 
     checks.push(check(
-        "the project search engine is the default",
+        "the project search engine is local and the default",
         normalized_search_engine("") == "kitten"
             && normalized_search_engine("unknown") == "kitten"
             && normalized_search_engine("Qwant") == "qwant"
-            && search_endpoint("kitten").starts_with("https://"),
+            && search_endpoint("kitten") == "kitten://search",
         format!("default endpoint {}", search_endpoint("kitten")),
     ));
 
     checks.push(check(
-        "address input becomes https or a search URL",
+        "address input becomes https or a local search URL",
         resolve_input("example.org", "kitten") == "https://example.org"
-            && resolve_input("kitten browser", "kitten")
-                == "https://kitten-search.aichramale.chatgpt.site/?q=kitten%20browser"
+            && resolve_input("kitten browser", "kitten") == "kitten://search?q=kitten%20browser"
             && resolve_input("   ", "kitten").is_empty(),
-        "bare host upgraded, free text searched on the selected engine",
+        "bare host upgraded, free text searched on the local engine",
+    ));
+
+    let index = crate::local_search::Index::bundled();
+    let hits = index.search("meteo", 5);
+    checks.push(check(
+        "the local index answers offline queries",
+        index.len() >= 40
+            && hits
+                .first()
+                .is_some_and(|hit| hit.host == "meteofrance.com")
+            && index.search("zzzqxv", 5).is_empty(),
+        format!(
+            "{} bundled sites, accent folding and prefix matching",
+            index.len()
+        ),
     ));
 
     let session = Session::from_tabs(

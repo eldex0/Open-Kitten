@@ -7,6 +7,7 @@ pub mod chrome;
 pub mod downloads;
 pub mod fetch;
 pub mod history;
+pub mod local_search;
 pub mod localization;
 pub mod net;
 pub mod pages;
@@ -29,9 +30,13 @@ pub use fetch::{
     RedirectDecision, MAX_PAGE_BYTES, MAX_REDIRECTS,
 };
 pub use history::{History, HistoryEntry, MAX_HISTORY_ENTRIES};
+pub use local_search::{fold, tokenize, Hit, Index, Origin, Site, MAX_RESULTS};
 pub use localization::{language_code, language_from_code, language_name, ui_text, UiLanguage};
 pub use net::{fetch_safe_view, resolve_redirect_target};
-pub use pages::{bookmarks_page, error_page, history_page, home_page, privacy_page, settings_page};
+pub use pages::{
+    bookmarks_page, error_page, history_page, home_page, index_page, privacy_page, search_page,
+    settings_page,
+};
 pub use policy::{evaluate_navigation, evaluate_resource, NavigationDecision};
 pub use prefs::Preferences;
 pub use profile::{
@@ -41,8 +46,8 @@ pub use profile::{
 pub use reader::reader_html;
 pub use safe_view::{collect_css, simplify, SafeViewPage};
 pub use search::{
-    normalized_search_engine, search_endpoint, search_engine_name, search_url, ENGINES,
-    KITTEN_SEARCH_ENDPOINT,
+    normalized_search_engine, percent_decode, percent_encode, search_endpoint, search_engine_name,
+    search_url, ENGINES, KITTEN_SEARCH_ENDPOINT,
 };
 pub use security::{clean_url, is_tracking_host};
 pub use session::{Session, SessionTab, MAX_RESTORED_TABS};

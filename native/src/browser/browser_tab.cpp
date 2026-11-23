@@ -38,7 +38,7 @@ QString search_engine_name(const QString& engine) {
 }
 
 QString search_endpoint(const QString& engine) {
-  if (engine == "kitten") return "https://kitten-search.aichramale.chatgpt.site/";
+  if (engine == "kitten") return "kitten://search";
   if (engine == "brave") return "https://search.brave.com/search";
   if (engine == "qwant") return "https://www.qwant.com/";
   return "https://duckduckgo.com/";

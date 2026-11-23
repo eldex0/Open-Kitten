@@ -3,6 +3,7 @@
 //! Replaces the C++/Qt shell. The modules below are the platform-independent
 //! core; the Win32/WebView2 presentation layer lives in `src/main.rs`.
 
+pub mod accounts;
 pub mod chrome;
 pub mod downloads;
 pub mod fetch;
@@ -24,6 +25,7 @@ pub mod store;
 pub mod tab;
 pub mod url_input;
 
+pub use accounts::{Account, Accounts, ACCOUNTS_FILE, FIRST_DIR, MAX_ACCOUNTS};
 pub use downloads::{downloads_page, human_size, safe_file_name, unique_path, DownloadRow};
 pub use fetch::{
     evaluate_redirect, is_supported_content_type, page_too_large, validate_page, FetchError,
@@ -37,11 +39,11 @@ pub use local_search::{
 pub use localization::{language_code, language_from_code, language_name, ui_text, UiLanguage};
 pub use net::{fetch_safe_view, resolve_redirect_target};
 pub use pages::{
-    bookmarks_page, error_page, history_page, home_page, index_page, privacy_page, search_page,
-    settings_page,
+    accounts_page, bookmarks_page, error_page, history_page, home_page, index_page, privacy_page,
+    search_page, settings_page,
 };
 pub use policy::{evaluate_navigation, evaluate_resource, NavigationDecision};
-pub use prefs::Preferences;
+pub use prefs::{normalized_zoom, Preferences, ZOOM_CHOICES};
 pub use profile::{
     extract_urls, import_bookmarks, ExportedPreferences, ExportedProfile, PROFILE_FORMAT,
     PROFILE_VERSION,

@@ -5,7 +5,7 @@ Open Kitten 2.0 is a Rust-native browser for Windows:
 1. **`kitten-shell`** owns the browser: Win32 window, one HTML chrome strip plus
    one WebView2 renderer per tab (own controller, child window and JavaScript
    context), navigation and resource policy, shields, bookmarks, history,
-   downloads, private windows, settings and JSON persistence.
+   downloads, private windows, local accounts, settings and JSON persistence.
 2. **WebView2** supplies an evergreen Chromium backend for modern sites.
 3. **`kitten-engine`** parses documents for Kitten Safe View (HTML, CSS, layout
    primitives, URL policy), and **`kitten-security-core`** filters tracking hosts
@@ -26,8 +26,9 @@ le shell se replie sur `%APPDATA%`, puis sur `Open Kitten Data` à côté de
 l'exécutable, et indique le dossier retenu sur stderr : WebView2 refuse de
 démarrer avec un profil en lecture seule (`E_UNEXPECTED`).
 
-No telemetry, no analytics, no account and no remote sync exist in this
-codebase. The search endpoint and the tracker lists are the only built-in
+No telemetry, no analytics, no remote account and no remote sync exist in this
+codebase: accounts are local profile folders listed in `accounts.json`, and
+switching one only restarts the shell on the other folder. The search endpoint and the tracker lists are the only built-in
 destinations, both documented in settings and on `kitten://privacy`.
 
 ## Scope of 2.0
@@ -35,8 +36,9 @@ destinations, both documented in settings and on `kitten://privacy`.
 Shipped: tabs with pinning, address/search bar, back/forward/reload/home, shields
 with a per-tab counter, find in page, bookmarks with bar and import, searchable
 history, session restore, private windows, downloads list, zoom, print, dev
-tools, ten languages for built-in pages, off-thread Safe View with JavaScript
-disabled, and a full settings page.
+tools, ten languages for the pages and the chrome, a language picker on the new
+tab, a default zoom, local accounts with creation/switching/deletion, off-thread
+Safe View with JavaScript disabled, and a full settings page.
 
 Each tab keeps its own renderer, so tab switching preserves scroll position,
 form state and back/forward history; memory grows with open tabs, and tab

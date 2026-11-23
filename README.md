@@ -5,7 +5,7 @@ ship is `native/rust/kitten-shell`: a Win32 window hosting Microsoft Edge
 WebView2 for page rendering, with the whole browser shell — tabs, toolbar,
 shields, bookmarks, history, downloads, settings, persistence — written in Rust.
 
-There is **no telemetry, no account, no remote sync and no ad or affiliate code**.
+There is **no telemetry, no online account, no remote sync and no ad or affiliate code**.
 The only network traffic is the pages you open and the searches you type.
 
 ## What it does
@@ -21,8 +21,8 @@ Interface (HTML/CSS chrome rendered in its own WebView2 view):
 - **Shields** button with a per-tab counter of blocked tracker requests.
 - Bookmark bar that can be shown or hidden (setting is persisted).
 - Find bar (`Ctrl+F`) with next/previous and a found/not-found indicator.
-- Menu: new tab, new private window, history, downloads, bookmarks, settings,
-  bookmark import, about, quit.
+- Menu: accounts, new tab, new private window, history, downloads, bookmarks,
+  settings, bookmark import, about, quit.
 
 Behaviour:
 
@@ -39,8 +39,15 @@ Behaviour:
   engine; bare hosts are upgraded to HTTPS. Other engines (Brave Search, Qwant,
   DuckDuckGo) stay selectable in settings, which also shows the active endpoint.
 - Tracker hosts are blocked before the request leaves the browser, and HTTPS to
-  HTTP redirects are refused. Ten languages in the built-in pages, French or
-  English in the chrome.
+  HTTP redirects are refused. Ten languages cover the built-in pages and the
+  chrome (toolbar, menu, find bar), picked on the new tab or in settings; a
+  string a catalogue does not translate falls back to English.
+- **Local accounts**: each account owns a profile folder (`accounts.json` at the
+  data root records names and which one is active) holding its own history,
+  bookmarks, session, preferences and search index. Create, open or delete them
+  on `kitten://accounts` — switching restarts the browser on the other profile,
+  nothing is synced, and the first account keeps the historical `Default`
+  folder so existing data survives.
 - **Kitten Safe View** fetches a page on a worker thread (never blocking the UI),
   rewrites it to static HTML and turns JavaScript off in the engine before
   rendering. No scripts, iframes or remote images.

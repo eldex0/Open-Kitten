@@ -15,11 +15,12 @@ use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use kitten_shell::{
-    bookmarks_page, chrome, downloads, error_page, evaluate_navigation, evaluate_resource,
-    extract_urls, history_page, home_page, human_size, import_bookmarks, language_code,
-    language_from_code, local_search::Index, normalized_search_engine, privacy_page, resolve_input,
-    search_engine_name, search_page, search_url, selfcheck, settings_page, DownloadRow, History,
-    NavigationDecision, Session, SessionTab, Store, UiLanguage,
+    accounts_page, bookmarks_page, chrome, downloads, error_page, evaluate_navigation,
+    evaluate_resource, extract_urls, history_page, home_page, human_size, import_bookmarks,
+    language_code, language_from_code, local_search::Index, normalized_search_engine,
+    normalized_zoom, privacy_page, resolve_input, search_engine_name, search_page, search_url,
+    selfcheck, settings_page, Accounts, DownloadRow, History, NavigationDecision, Session,
+    SessionTab, Store, UiLanguage,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -95,6 +96,10 @@ struct App {
     bookmarks: Rc<RefCell<Vec<String>>>,
     downloads: Rc<RefCell<Vec<DownloadItem>>>,
     index: Rc<RefCell<Index>>,
+    /// Local accounts, and the data root that holds their profile folders.
+    accounts: Rc<RefCell<Accounts>>,
+    root: Rc<PathBuf>,
+    zoom: Rc<Cell<f64>>,
 }
 
 /// Unix epoch seconds as a string.
@@ -263,6 +268,7 @@ fn display_title(url: &str) -> String {
         ("kitten://history", "Historique"),
         ("kitten://downloads", "Téléchargements"),
         ("kitten://bookmarks", "Favoris"),
+        ("kitten://accounts", "Comptes"),
     ] {
         if lower.starts_with(prefix) {
             return label.to_owned();
@@ -302,6 +308,27 @@ fn prompt_permission(hwnd: Hwnd, site: &str, permission: &str) -> bool {
         )
     };
     result == IDYES
+}
+
+/// Native Yes/No confirmation for a destructive action.
+fn confirm(hwnd: Hwnd, question: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_ICONWARNING, MB_YESNO,
+    };
+    let message: Vec<u16> = question.encode_utf16().chain(std::iter::once(0)).collect();
+    let caption: Vec<u16> = "Open Kitten"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let answer = unsafe {
+        MessageBoxW(
+            hwnd,
+            message.as_ptr(),
+            caption.as_ptr(),
+            MB_YESNO | MB_ICONWARNING,
+        )
+    };
+    answer == IDYES
 }
 
 fn permission_label(kind: PermissionKind) -> &'static str {
@@ -463,6 +490,7 @@ impl App {
         let url = self.url.borrow().clone();
         let bookmarks = self.bookmarks.borrow().clone();
         let engine = search_engine_name(&self.engine.borrow()).to_owned();
+        let account = self.accounts.borrow().active_account().name.clone();
         let active_id = self.active_tab_id();
         let views: Vec<chrome::TabView> = {
             let tabs = self.tabs.borrow();
@@ -496,6 +524,7 @@ impl App {
             engine: &engine,
             private: self.private,
             downloads: self.downloads.borrow().len(),
+            account: &account,
         })
     }
 
@@ -600,6 +629,7 @@ impl App {
             }
         };
         let _ = controller.set_bounds(0, 0, width, content_height);
+        let _ = controller.set_zoom_factor(self.zoom.get());
         let registrations = install_tab_handlers(self, tab_id, &view, &controller);
         stage(&format!("[view] tab {tab_id}: renderer created"));
         self.views.borrow_mut().push(TabView {
@@ -712,6 +742,7 @@ impl App {
     }
 
     fn show_settings(&self) {
+        let account = self.accounts.borrow().active_account().name.clone();
         let html = settings_page(
             self.language.get(),
             &self.engine.borrow(),
@@ -720,8 +751,92 @@ impl App {
             self.restore_session.get(),
             self.bookmarks_bar.get(),
             self.autosave.get(),
+            &account,
+            self.zoom.get(),
         );
         self.show("kitten://settings", &html);
+    }
+
+    fn show_accounts(&self) {
+        let html = accounts_page(self.language.get(), &self.accounts.borrow());
+        self.show("kitten://accounts", &html);
+    }
+
+    /// Makes `id` the active account and reopens the browser on its profile.
+    fn switch_account(&self, id: &str) {
+        let mut accounts = self.accounts.borrow_mut();
+        if !accounts.switch(id) {
+            return;
+        }
+        let _ = accounts.save(&self.root);
+        drop(accounts);
+        Self::relaunch();
+    }
+
+    /// Adds an account, makes it active and reopens the browser on it.
+    fn create_account(&self, name: &str) {
+        let mut accounts = self.accounts.borrow_mut();
+        let Some(account) = accounts.create(name) else {
+            stage("account limit reached");
+            return;
+        };
+        accounts.switch(&account.id);
+        let _ = accounts.save(&self.root);
+        drop(accounts);
+        Self::relaunch();
+    }
+
+    /// Deletes an inactive account and its profile folder after confirmation.
+    fn delete_account(&self, id: &str) {
+        let Some(name) = self
+            .accounts
+            .borrow()
+            .account(id)
+            .map(|account| account.name.clone())
+        else {
+            return;
+        };
+        if self.accounts.borrow().active == id {
+            return;
+        }
+        let hwnd = self.window.get().unwrap_or(std::ptr::null_mut());
+        let question = format!(
+            "Supprimer le compte « {name} » et toutes ses données ?\n\
+             Historique, favoris, session et index de recherche seront perdus."
+        );
+        if !confirm(hwnd, &question) {
+            return;
+        }
+        let mut accounts = self.accounts.borrow_mut();
+        let Some(removed) = accounts.remove(id) else {
+            return;
+        };
+        let _ = accounts.save(&self.root);
+        drop(accounts);
+        let _ = std::fs::remove_dir_all(self.root.join(&removed.dir));
+        self.show_accounts();
+    }
+
+    /// Reopens the executable so it loads the profile of the active account.
+    fn relaunch() {
+        if let Ok(exe) = std::env::current_exe() {
+            match std::process::Command::new(exe).spawn() {
+                Ok(_) => quit(),
+                Err(error) => eprintln!("[account] relaunch failed: {error}"),
+            }
+        }
+    }
+
+    /// Rebuilds the chrome document after a language or engine change.
+    fn refresh_chrome(&self) {
+        if let Some(view) = self.chrome_view.borrow().as_ref() {
+            let _ = view.navigate_to_string(&chrome::html(
+                self.private,
+                search_engine_name(&self.engine.borrow()),
+                self.language.get(),
+            ));
+        }
+        self.push();
     }
 
     fn show_downloads(&self) {
@@ -932,15 +1047,41 @@ impl App {
             self.show_history();
             return true;
         }
+        if lower == "kitten://accounts" {
+            self.show_accounts();
+            return true;
+        }
+        if let Some(id) = lower.strip_prefix("kitten://account/delete/") {
+            self.delete_account(id);
+            return true;
+        }
+        if let Some(id) = lower.strip_prefix("kitten://account/") {
+            self.switch_account(id);
+            return true;
+        }
+        if let Some(percent) = lower.strip_prefix("kitten://zoom/") {
+            if let Ok(percent) = percent.parse::<f64>() {
+                let zoom = normalized_zoom(percent / 100.0);
+                self.zoom.set(zoom);
+                self.persist();
+                self.with_active_controller(|controller| {
+                    let _ = controller.set_zoom_factor(zoom);
+                });
+                self.show_settings();
+            }
+            return true;
+        }
         if let Some(code) = lower.strip_prefix("kitten://lang/") {
             self.language.set(language_from_code(code));
             self.persist();
+            self.refresh_chrome();
             self.show_settings();
             return true;
         }
         if let Some(engine) = lower.strip_prefix("kitten://search/") {
             *self.engine.borrow_mut() = normalized_search_engine(engine);
             self.persist();
+            self.refresh_chrome();
             self.show_settings();
             return true;
         }
@@ -1178,6 +1319,7 @@ impl App {
         prefs.restore_session = self.restore_session.get();
         prefs.show_bookmarks_bar = self.bookmarks_bar.get();
         prefs.password_autosave = self.autosave.get();
+        prefs.default_zoom = self.zoom.get();
         if let Err(error) = self.store.save_prefs(&prefs) {
             eprintln!("[store] prefs: {error}");
         }
@@ -1298,7 +1440,8 @@ impl App {
         if let Some(hwnd) = self.window.get() {
             let message: Vec<u16> =
                 "Open Kitten 2.0 — navigateur Rust, un moteur de rendu par onglet.\n\
-                 Aucune télémétrie, aucun compte, aucune synchronisation.\n\
+                 Aucune télémétrie, aucune synchronisation distante.\n\
+                 Comptes locaux : chaque profil garde ses données sur ce disque.\n\
                  Recherche : Kitten Search par défaut."
                     .encode_utf16()
                     .chain(std::iter::once(0))
@@ -1375,6 +1518,7 @@ impl App {
                     "history" => self.show_history(),
                     "downloads" => self.show_downloads(),
                     "bookmarks" => self.show_bookmarks(),
+                    "accounts" => self.show_accounts(),
                     "settings" => self.show_settings(),
                     "import" => self.import_bookmarks(),
                     "about" => self.about(),
@@ -1596,14 +1740,25 @@ fn install_tab_handlers(
                 else {
                     return;
                 };
-                if value.get("cmd").and_then(|field| field.as_str()) != Some("search") {
-                    return;
+                match value.get("cmd").and_then(|field| field.as_str()) {
+                    Some("search") => {
+                        let query = value
+                            .get("q")
+                            .and_then(|field| field.as_str())
+                            .unwrap_or("");
+                        app.run_local_search(query);
+                    }
+                    Some("account") => {
+                        if value.get("action").and_then(|field| field.as_str()) == Some("create") {
+                            let name = value
+                                .get("name")
+                                .and_then(|field| field.as_str())
+                                .unwrap_or("");
+                            app.create_account(name);
+                        }
+                    }
+                    _ => {}
                 }
-                let query = value
-                    .get("q")
-                    .and_then(|field| field.as_str())
-                    .unwrap_or("");
-                app.run_local_search(query);
             })
         {
             registrations.push(registration);
@@ -1793,9 +1948,9 @@ struct ChromeRenderer {
 /// A folder that looks writable can still be refused by the runtime (security
 /// policy, restricted token, corrupt profile), and the failure only shows up
 /// when the controller is created, so the controller itself is the test.
-fn start_chrome_renderer(hwnd: Hwnd) -> Option<ChromeRenderer> {
+fn start_chrome_renderer(hwnd: Hwnd, profile_dir_name: &str) -> Option<ChromeRenderer> {
     for root in data_dir_candidates() {
-        let profile_dir = root.join("Default");
+        let profile_dir = root.join(profile_dir_name);
         if let Err(error) = std::fs::create_dir_all(&profile_dir) {
             eprintln!(
                 "[profile] {} could not be created: {error}",
@@ -1870,9 +2025,16 @@ fn main() -> windows_webview::Result<()> {
     if arguments.iter().any(|argument| argument == "--self-test") {
         std::process::exit(selfcheck::run());
     }
-    let preferred_profile = data_dir().join("Default");
+    // Accounts decide which profile folder is used; the first account keeps the
+    // historical `Default` folder, so existing data stays where it was.
+    let root = data_dir();
+    let accounts = Accounts::load(&root);
+    let _ = accounts.save(&root);
+    let account = accounts.active_account().clone();
+    let preferred_profile = root.join(&account.dir);
     stage(&format!(
-        "preferred profile {}",
+        "account {} — preferred profile {}",
+        account.name,
         preferred_profile.display()
     ));
 
@@ -1934,7 +2096,7 @@ fn main() -> windows_webview::Result<()> {
     }
     stage("chrome child created");
 
-    let Some(renderer) = start_chrome_renderer(chrome_hwnd) else {
+    let Some(renderer) = start_chrome_renderer(chrome_hwnd, &account.dir) else {
         eprintln!(
             "[startup] WebView2 could not open any profile folder. \
              Set OPEN_KITTEN_DATA_DIR to a writable folder and retry."
@@ -1960,6 +2122,7 @@ fn main() -> windows_webview::Result<()> {
     let _ = chrome_view.navigate_to_string(&chrome::html(
         private,
         search_engine_name(&normalized_search_engine(&prefs.search_engine)),
+        language_from_code(&prefs.language),
     ));
     unsafe {
         let _ = ShowWindow(chrome_hwnd, SW_SHOW);
@@ -1996,6 +2159,14 @@ fn main() -> windows_webview::Result<()> {
         index: Rc::new(RefCell::new(
             store.load_search_index().merged_with_bundled(),
         )),
+        accounts: Rc::new(RefCell::new(accounts)),
+        root: Rc::new(
+            profile_dir
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| root.clone()),
+        ),
+        zoom: Rc::new(Cell::new(normalized_zoom(prefs.default_zoom))),
     };
 
     let mut registrations = Vec::new();

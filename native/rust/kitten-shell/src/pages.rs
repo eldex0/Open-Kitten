@@ -4,7 +4,9 @@
 //! use `kitten://` links the shell understands, so they work without any remote
 //! script or stylesheet.
 
+use crate::accounts::Accounts;
 use crate::localization::{ui_text, UiLanguage};
+use crate::prefs::ZOOM_CHOICES;
 use crate::search::{search_endpoint, search_engine_name};
 
 /// Escapes the four HTML metacharacters.
@@ -61,7 +63,17 @@ background:#20242e;color:#dfe3ec;border:1px solid #2f3546;font-size:13px}
 .opt:hover{border-color:#4c5378;text-decoration:none}
 .opt.on{background:#2a2f52;border-color:#6b6bff;color:#fff}
 .tag{font-size:10px;font-weight:700;letter-spacing:.5px;color:#0f1015;background:#8b93ff;border-radius:999px;padding:2px 6px}
-.server{font-size:12px;color:#7f879b;word-break:break-all}"#;
+.server{font-size:12px;color:#7f879b;word-break:break-all}
+.row{display:flex;flex-direction:column;gap:8px;padding:12px 0;border-bottom:1px solid #262b38}
+.row:last-child{border-bottom:0}
+.hint{font-size:12px;color:#7f879b}
+.new{display:flex;gap:8px;margin-top:4px}
+.new input{flex:1;background:#12141b;border:1px solid #2f3546;border-radius:9px;color:#fff;padding:9px 12px;font-size:13px;outline:0}
+.new button{border:0;border-radius:9px;background:#6b6bff;color:#fff;font-weight:700;font-size:13px;padding:9px 16px;cursor:pointer}
+.langs{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;width:min(700px,92vw);margin-top:24px}
+.langs a{font-size:12px;color:#8f97ab;padding:3px 9px;border-radius:999px;border:1px solid #2b3040}
+.langs a:hover{color:#fff;text-decoration:none}
+.langs a.on{color:#fff;border-color:#6b6bff;background:#232747}"#;
 
 /// Builds the new-tab page. The selected engine is the hero of the page.
 pub fn home_page(
@@ -146,6 +158,17 @@ pub fn home_page(
             ui_text(language, "Cette session", "This session"),
         ),
     ];
+    let mut languages = String::new();
+    for candidate in crate::localization::SUPPORTED_LANGUAGES {
+        languages.push_str(&format!(
+            "<a class='{}' href='kitten://lang/{}' title='{}'>{}</a>",
+            if candidate == language { "on" } else { "" },
+            crate::localization::language_code(candidate),
+            escape(crate::localization::language_name(candidate)),
+            escape(crate::localization::language_name(candidate)),
+        ));
+    }
+
     let mut cards = String::new();
     for (href, title, description) in links {
         cards.push_str(&format!(
@@ -201,6 +224,7 @@ border:1px solid #2b3040;color:#eef0f6;font-size:13.5px}
 <p class="sub">%TAGLINE%</p>
 <form action="%ENDPOINT%" method="get"><input name="q" autofocus autocomplete="off" placeholder="%PROMPT%"><button type="submit">%BUTTON%</button></form>
 <div class="grid">%CARDS%</div>
+<div class="langs">%LANGUAGES%</div>
 <p class="note">%CARD% · %MODE% · Rust + WebView2</p>
 %FORM%
 </main></body></html>"#,
@@ -210,6 +234,7 @@ border:1px solid #2b3040;color:#eef0f6;font-size:13.5px}
             ("%PROMPT%", escape(&prompt)),
             ("%BUTTON%", escape(&button)),
             ("%CARDS%", cards),
+            ("%LANGUAGES%", languages),
             ("%CARD%", escape(&private_card)),
             ("%MODE%", escape(&mode)),
             ("%FORM%", SEARCH_FORM_SCRIPT.to_owned()),
@@ -320,6 +345,8 @@ pub fn settings_page(
     restore_session: bool,
     show_bookmarks_bar: bool,
     password_autosave: bool,
+    account: &str,
+    default_zoom: f64,
 ) -> String {
     use crate::localization::{language_code, language_name, SUPPORTED_LANGUAGES};
 
@@ -396,6 +423,25 @@ pub fn settings_page(
 
     let engine_endpoint = escape(search_endpoint(search_engine));
 
+    let mut zooms = String::new();
+    for choice in ZOOM_CHOICES {
+        let percent = (choice * 100.0).round() as i64;
+        let active = (choice - default_zoom).abs() < 0.001;
+        zooms.push_str(&format!(
+            "<a href='kitten://zoom/{percent}' class='opt{}'>{}%{}</a>",
+            if active { " on" } else { "" },
+            percent,
+            if active { " ✔" } else { "" },
+        ));
+    }
+
+    let account_text = ui_text(
+        language,
+        "Compte actif : %1. Chaque compte garde son historique, ses favoris, sa session et son index de recherche dans son propre dossier local.",
+        "Active account: %1. Every account keeps its history, bookmarks, session and search index in its own local folder.",
+    )
+    .replace("%1", account);
+
     template(
         r#"<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%TITLE%</title><style>%STYLE%
 .two{display:flex;flex-wrap:wrap;gap:10px}
@@ -403,6 +449,8 @@ pub fn settings_page(
 <p class="lead">%LEAD%</p>
 <section class="card"><h2>%ENGINES%</h2><div class="two">%ENGINE_LIST%</div><p class="server">%ENDPOINT%</p></section>
 <section class="card"><h2>%LANGUAGE%</h2><div class="two">%LANG_LIST%</div></section>
+<section class="card"><h2>%ZOOM%</h2><div class="two">%ZOOM_LIST%</div></section>
+<section class="card"><h2>%ACCOUNTS%</h2><p>%ACCOUNT_TEXT%</p><div class="two"><a class="opt" href="kitten://accounts">%MANAGE_ACCOUNTS%</a></div></section>
 <section class="card"><h2>%OPTIONS%</h2><div>%TOGGLES%</div></section>
 <section class="card"><h2>%TOOLS%</h2><div class="two"><a class="opt" href="kitten://action/private">%PRIVATE%</a><a class="opt" href="kitten://downloads">%DOWNLOADS%</a><a class="opt" href="kitten://import">%IMPORT%</a><a class="opt" href="kitten://action/clearhistory">%CLEAR%</a></div></section>
 <section class="card"><h2>%PRIVACY%</h2><p>%PRIVACY_TEXT%</p></section>
@@ -429,6 +477,28 @@ pub fn settings_page(
                 escape(&ui_text(language, "Langue", "Language")),
             ),
             ("%LANG_LIST%", languages),
+            (
+                "%ZOOM%",
+                escape(&ui_text(
+                    language,
+                    "Zoom par défaut",
+                    "Default zoom"
+                )),
+            ),
+            ("%ZOOM_LIST%", zooms),
+            (
+                "%ACCOUNTS%",
+                escape(&ui_text(language, "Comptes", "Accounts")),
+            ),
+            ("%ACCOUNT_TEXT%", escape(&account_text)),
+            (
+                "%MANAGE_ACCOUNTS%",
+                escape(&ui_text(
+                    language,
+                    "Gérer les comptes",
+                    "Manage accounts"
+                )),
+            ),
             (
                 "%OPTIONS%",
                 escape(&ui_text(language, "Options", "Options")),
@@ -478,6 +548,107 @@ pub fn settings_page(
                     "No telemetry, no account, no remote sync. Tracker blocking, history and bookmarks live in a JSON file in your profile, and isolated reading disables JavaScript.",
                 )),
             ),
+        ],
+    )
+}
+
+/// Builds the accounts page (`kitten://accounts`). Creating, switching and
+/// deleting accounts goes through the shell, which restarts on the new profile.
+pub fn accounts_page(language: UiLanguage, accounts: &Accounts) -> String {
+    let title = ui_text(language, "Comptes", "Accounts");
+    let lead = ui_text(
+        language,
+        "Chaque compte a son propre dossier de profil : historique, favoris, session, réglages et index de recherche. Rien n’est synchronisé, rien n’est envoyé.",
+        "Every account has its own profile folder: history, bookmarks, session, settings and search index. Nothing is synced, nothing is uploaded.",
+    );
+    let active = accounts.active_account();
+    let mut rows = String::new();
+    for account in &accounts.accounts {
+        let current = account.id == active.id;
+        let badge = if current {
+            format!(
+                " <span class='tag'>{}</span>",
+                escape(&ui_text(language, "Actif", "Active"))
+            )
+        } else {
+            String::new()
+        };
+        let action = if current {
+            format!(
+                "<span class='hint'>{}</span>",
+                escape(&ui_text(language, "Compte utilisé", "In use"))
+            )
+        } else {
+            format!(
+                "<a class='opt' href='kitten://account/{}'>{}</a>",
+                escape(&account.id),
+                escape(&ui_text(language, "Ouvrir", "Open"))
+            )
+        };
+        let delete = if current || accounts.accounts.len() <= 1 {
+            String::new()
+        } else {
+            format!(
+                "<a class='opt' href='kitten://account/delete/{}'>{}</a>",
+                escape(&account.id),
+                escape(&ui_text(language, "Supprimer", "Delete"))
+            )
+        };
+        rows.push_str(&format!(
+            "<div class='row'><div><strong>{}</strong>{}</div><div class='two'>{}{}</div></div>",
+            escape(&account.name),
+            badge,
+            action,
+            delete,
+        ));
+    }
+    let form = format!(
+        r#"<form id="new-account" class="new"><input id="account-name" maxlength="40" autocomplete="off" placeholder="{}"><button type="submit">{}</button></form>
+<script>(function(){{var f=document.getElementById('new-account');if(!f)return;
+f.addEventListener('submit',function(e){{e.preventDefault();var i=document.getElementById('account-name');
+if(!i||!window.chrome||!window.chrome.webview)return;
+window.chrome.webview.postMessage({{cmd:'account',action:'create',name:i.value}});}});}})();</script>"#,
+        escape(&ui_text(language, "Nom du compte", "Account name")),
+        escape(&ui_text(language, "Créer", "Create")),
+    );
+    let limit = if accounts.accounts.len() >= crate::accounts::MAX_ACCOUNTS {
+        ui_text(
+            language,
+            "Limite atteinte : %1 comptes au maximum.",
+            "Limit reached: at most %1 accounts.",
+        )
+        .replace("%1", &crate::accounts::MAX_ACCOUNTS.to_string())
+    } else {
+        ui_text(
+            language,
+            "Le nouveau compte s’ouvre immédiatement ; vous pouvez revenir à l’autre compte depuis cette page.",
+            "The new account opens right away; you can switch back from this page.",
+        )
+    };
+    template(
+        r#"<!doctype html><html lang="%LANG%"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%TITLE%</title><style>%STYLE%</style></head>
+<body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a><h1>%TITLE%</h1><p class="lead">%LEAD%</p>
+<section class="card"><h2>%LIST%</h2>%ROWS%</section>
+<section class="card"><h2>%NEW%</h2>%FORM%<p class="hint">%LIMIT%</p></section></main></body></html>"#,
+        &[
+            ("%TITLE%", escape(&title)),
+            ("%LEAD%", escape(&lead)),
+            ("%STYLE%", PAGE_STYLE.to_owned()),
+            (
+                "%LANG%",
+                crate::localization::language_code(language).to_owned(),
+            ),
+            (
+                "%LIST%",
+                escape(&ui_text(language, "Comptes locaux", "Local accounts")),
+            ),
+            ("%ROWS%", rows),
+            (
+                "%NEW%",
+                escape(&ui_text(language, "Nouveau compte", "New account")),
+            ),
+            ("%FORM%", form),
+            ("%LIMIT%", escape(&limit)),
         ],
     )
 }
@@ -889,9 +1060,21 @@ mod tests {
 
     #[test]
     fn settings_expose_every_real_option() {
-        let page = settings_page(UiLanguage::French, "kitten", false, true, true, true, true);
+        let page = settings_page(
+            UiLanguage::French,
+            "kitten",
+            false,
+            true,
+            true,
+            true,
+            true,
+            "Principal",
+            1.0,
+        );
         for token in [
             "kitten://lang/fr",
+            "kitten://zoom/125",
+            "kitten://accounts",
             "kitten://search/kitten",
             "kitten://search/brave",
             "kitten://toggle/safeview",
@@ -905,6 +1088,38 @@ mod tests {
             assert!(page.contains(token), "missing {token}");
         }
         assert!(page.contains("Aucune télémétrie"));
+        assert!(page.contains("Principal"), "active account is shown");
+    }
+
+    #[test]
+    fn accounts_page_lists_every_account_and_offers_creation() {
+        let mut accounts = crate::accounts::Accounts::default();
+        let second = accounts.create("Travail").unwrap();
+        accounts.switch(&second.id);
+        let page = accounts_page(UiLanguage::French, &accounts);
+        assert!(page.starts_with("<!doctype html>"));
+        assert!(page.contains("Principal"));
+        assert!(page.contains("Travail"));
+        assert!(page.contains("Compte utilisé"));
+        assert!(page.contains("kitten://account/default"), "switch link");
+        assert!(
+            page.contains("kitten://account/delete/default"),
+            "delete link"
+        );
+        assert!(
+            page.contains("cmd:'account'"),
+            "creation posts to the shell"
+        );
+        assert!(page.contains("Nouveau compte"));
+    }
+
+    #[test]
+    fn the_home_page_offers_every_language() {
+        let page = home_page(UiLanguage::French, false, "kitten", 10);
+        for token in ["kitten://lang/fr", "kitten://lang/en", "kitten://lang/ja"] {
+            assert!(page.contains(token), "missing {token}");
+        }
+        assert!(page.contains("Français"));
     }
 
     #[test]

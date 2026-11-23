@@ -6,6 +6,8 @@
 
 use serde_json::json;
 
+use crate::localization::{ui_text, UiLanguage};
+
 /// Height of the tab strip.
 pub const TABS_HEIGHT: i32 = 38;
 /// Height of the navigation toolbar.
@@ -37,6 +39,8 @@ pub struct ChromeState<'a> {
     pub engine: &'a str,
     pub private: bool,
     pub downloads: usize,
+    /// Display name of the account in use.
+    pub account: &'a str,
 }
 
 /// Serializes the chrome state (the single message type the chrome receives).
@@ -63,12 +67,66 @@ pub fn state_json(state: &ChromeState<'_>) -> String {
         "engine": state.engine,
         "private": state.private,
         "downloads": state.downloads,
+        "account": state.account,
     })
     .to_string()
 }
 
-/// The chrome document. `%ENGINE%` is replaced with the active engine name.
-pub fn html(private: bool, engine_name: &str) -> String {
+/// Every label the chrome shows, keyed by its template token.
+const CHROME_LABELS: [(&str, &str, &str); 24] = [
+    ("%C_BACK%", "Retour (Alt+←)", "Back (Alt+←)"),
+    ("%C_FWD%", "Suivant (Alt+→)", "Forward (Alt+→)"),
+    ("%C_RELOAD%", "Actualiser (F5)", "Reload (F5)"),
+    ("%C_HOME%", "Accueil", "Home"),
+    (
+        "%C_PROMPT%",
+        "Rechercher avec %ENGINE% ou saisir une adresse",
+        "Search with %ENGINE% or type an address",
+    ),
+    (
+        "%C_STAR%",
+        "Ajouter aux favoris (Ctrl+D)",
+        "Bookmark this page (Ctrl+D)",
+    ),
+    ("%C_SHIELD%", "Bouclier Open Kitten", "Open Kitten Shields"),
+    (
+        "%C_FIND%",
+        "Rechercher dans la page (Ctrl+F)",
+        "Find in page (Ctrl+F)",
+    ),
+    (
+        "%C_DOWNLOADS%",
+        "Téléchargements (Ctrl+J)",
+        "Downloads (Ctrl+J)",
+    ),
+    ("%C_MENU%", "Menu", "Menu"),
+    ("%C_FINDTEXT%", "Rechercher dans la page", "Find in page"),
+    (
+        "%C_PREV%",
+        "Précédent (Maj+Entrée)",
+        "Previous (Shift+Enter)",
+    ),
+    ("%C_NEXT%", "Suivant (Entrée)", "Next (Enter)"),
+    ("%C_CLOSE%", "Fermer (Échap)", "Close (Esc)"),
+    ("%C_NEWTAB%", "Nouvel onglet", "New tab"),
+    (
+        "%C_PRIVATEWIN%",
+        "Nouvelle fenêtre privée",
+        "New private window",
+    ),
+    ("%C_HISTORY%", "Historique", "History"),
+    ("%C_DL%", "Téléchargements", "Downloads"),
+    ("%C_BOOKMARKS%", "Favoris", "Bookmarks"),
+    ("%C_SETTINGS%", "Paramètres", "Settings"),
+    ("%C_IMPORT%", "Importer des favoris…", "Import bookmarks…"),
+    ("%C_ABOUT%", "À propos d'Open Kitten", "About Open Kitten"),
+    ("%C_QUIT%", "Quitter", "Quit"),
+    ("%C_ACCOUNTS%", "Comptes", "Accounts"),
+];
+
+/// The chrome document, localized in `language`. `%ENGINE%` is replaced with
+/// the active engine name and `%STRINGS%` with the strings the script uses.
+pub fn html(private: bool, engine_name: &str, language: UiLanguage) -> String {
     const TEMPLATE: &str = r#"<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>chrome</title>
 <style>
@@ -137,55 +195,62 @@ border-radius:7px;cursor:pointer;color:var(--text)}
 .mi:hover{background:rgba(255,255,255,.09)}
 .mi kbd{font:inherit;font-size:10.5px;color:var(--muted)}
 .sep{height:1px;background:var(--border);margin:5px 4px}
+.acctline{padding:7px 11px 4px;font-size:10.5px;letter-spacing:.5px;color:var(--muted);text-transform:uppercase}
 </style></head><body>
 <div class="chrome">
   <div class="tabs" id="tabs"></div>
   <div class="toolbar">
-    <button class="nav" id="back" title="Retour (Alt+←)">&#8592;</button>
-    <button class="nav" id="fwd" title="Suivant (Alt+→)">&#8594;</button>
-    <button class="nav" id="reload" title="Actualiser (F5)">&#8635;</button>
-    <button class="nav" id="home" title="Accueil">&#8962;</button>
+    <button class="nav" id="back" title="%C_BACK%">&#8592;</button>
+    <button class="nav" id="fwd" title="%C_FWD%">&#8594;</button>
+    <button class="nav" id="reload" title="%C_RELOAD%">&#8635;</button>
+    <button class="nav" id="home" title="%C_HOME%">&#8962;</button>
     <div class="urlbar">
-      <input id="url" placeholder="Rechercher avec %ENGINE% ou saisir une adresse" spellcheck="false">
-      <span class="ic" id="star" title="Ajouter aux favoris (Ctrl+D)">&#9734;</span>
-      <span class="ic shield" id="shield" title="Bouclier Open Kitten"><span>&#9952;</span><b class="badge" id="badge" style="display:none">0</b></span>
+      <input id="url" placeholder="%C_PROMPT%" spellcheck="false">
+      <span class="ic" id="star" title="%C_STAR%">&#9734;</span>
+      <span class="ic shield" id="shield" title="%C_SHIELD%"><span>&#9952;</span><b class="badge" id="badge" style="display:none">0</b></span>
     </div>
-    <button class="nav" id="find" title="Rechercher dans la page (Ctrl+F)">&#9906;</button>
-    <button class="nav" id="downloads" title="Téléchargements (Ctrl+J)">&#8681;</button>
-    <button class="nav" id="menu-btn" title="Menu">&#9776;</button>
+    <button class="nav" id="find" title="%C_FIND%">&#9906;</button>
+    <button class="nav" id="downloads" title="%C_DOWNLOADS%">&#8681;</button>
+    <button class="nav" id="menu-btn" title="%C_MENU%">&#9776;</button>
   </div>
   <div class="bookmarks" id="bookmarks"></div>
 </div>
 <div class="findbar" id="findbar">
-  <input id="findtext" placeholder="Rechercher dans la page" spellcheck="false">
+  <input id="findtext" placeholder="%C_FINDTEXT%" spellcheck="false">
   <span class="cnt" id="findcount"></span>
-  <button id="findprev" title="Précédent (Maj+Entrée)">&#8593;</button>
-  <button id="findnext" title="Suivant (Entrée)">&#8595;</button>
-  <button id="findclose" title="Fermer (Échap)">&#10005;</button>
+  <button id="findprev" title="%C_PREV%">&#8593;</button>
+  <button id="findnext" title="%C_NEXT%">&#8595;</button>
+  <button id="findclose" title="%C_CLOSE%">&#10005;</button>
 </div>
 <div class="menu" id="menu">
-  <div class="mi" data-a="newtab">Nouvel onglet<kbd>Ctrl+T</kbd></div>
-  <div class="mi" data-a="private">Nouvelle fenêtre privée<kbd>Ctrl+Maj+N</kbd></div>
+  <div class="acctline" id="acctline"></div>
+  <div class="mi" data-a="accounts">%C_ACCOUNTS%</div>
   <div class="sep"></div>
-  <div class="mi" data-a="history">Historique<kbd>Ctrl+H</kbd></div>
-  <div class="mi" data-a="downloads">Téléchargements<kbd>Ctrl+J</kbd></div>
-  <div class="mi" data-a="bookmarks">Favoris</div>
+  <div class="mi" data-a="newtab">%C_NEWTAB%<kbd>Ctrl+T</kbd></div>
+  <div class="mi" data-a="private">%C_PRIVATEWIN%<kbd>Ctrl+Maj+N</kbd></div>
   <div class="sep"></div>
-  <div class="mi" data-a="settings">Paramètres</div>
-  <div class="mi" data-a="import">Importer des favoris…</div>
+  <div class="mi" data-a="history">%C_HISTORY%<kbd>Ctrl+H</kbd></div>
+  <div class="mi" data-a="downloads">%C_DL%<kbd>Ctrl+J</kbd></div>
+  <div class="mi" data-a="bookmarks">%C_BOOKMARKS%</div>
   <div class="sep"></div>
-  <div class="mi" data-a="about">À propos d'Open Kitten</div>
-  <div class="mi" data-a="quit">Quitter</div>
+  <div class="mi" data-a="settings">%C_SETTINGS%</div>
+  <div class="mi" data-a="import">%C_IMPORT%</div>
+  <div class="sep"></div>
+  <div class="mi" data-a="about">%C_ABOUT%</div>
+  <div class="mi" data-a="quit">%C_QUIT%</div>
 </div>
 <script>
 function post(o){window.chrome.webview.postMessage(o)}
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function host(u){try{return new URL(u).hostname.replace(/^www\./,'')}catch(e){return u||''}}
 function initial(u){var h=host(u);return (h.charAt(0)||'?').toUpperCase()}
+var T=%STRINGS%;
 var state={tabs:[],bookmarks:[]};
 function render(s){
   if(!s||!s.tabs)return;
   state=s;
+  var acct=document.getElementById('acctline');
+  if(acct)acct.textContent=s.account?(T.account+' \u00b7 '+s.account):'';
   var tabs=document.getElementById('tabs');
   tabs.innerHTML='';
   (s.tabs||[]).forEach(function(t,i){
@@ -200,10 +265,10 @@ function render(s){
     d.oncontextmenu=function(ev){ev.preventDefault();post({cmd:'pintab',index:i})};
     tabs.appendChild(d);
   });
-  var nt=document.createElement('button');nt.className='newtab';nt.innerHTML='+';nt.title='Nouvel onglet';
+  var nt=document.createElement('button');nt.className='newtab';nt.innerHTML='+';nt.title=T.newtab;
   nt.onclick=function(){post({cmd:'newtab'})};tabs.appendChild(nt);
   if(s.private){var sp=document.createElement('div');sp.className='spacer';tabs.appendChild(sp);
-    var pv=document.createElement('span');pv.className='pill';pv.textContent='PRIV\u00c9';tabs.appendChild(pv);}
+    var pv=document.createElement('span');pv.className='pill';pv.textContent=T.pill;tabs.appendChild(pv);}
   var u=document.getElementById('url');
   if(document.activeElement!==u)u.value=s.url||'';
   var star=document.getElementById('star');
@@ -230,7 +295,7 @@ function render(s){
 }
 window.chrome.webview.addEventListener('message',function(e){
   var m=JSON.parse(e.data);
-  if(m&&m.type==='findresult'){document.getElementById('findcount').textContent=m.found?'trouv\u00e9':'0 r\u00e9sultat';return}
+  if(m&&m.type==='findresult'){document.getElementById('findcount').textContent=m.found?T.found:T.none;return}
   if(m&&m.type==='findbar'){openFind();return}
   render(m);
 });
@@ -277,7 +342,22 @@ document.addEventListener('keydown',function(ev){
   if(ev.key==='Escape'){menu.classList.remove('on');var f=document.getElementById('findbar');if(f.classList.contains('on'))closeFind()}
 });
 </script></body></html>"#;
-    TEMPLATE.replace("%ENGINE%", engine_name).replace(
+    let mut page = TEMPLATE.to_owned();
+    for (token, french, english) in CHROME_LABELS {
+        page = page.replace(token, &ui_text(language, french, english));
+    }
+    let strings = json!({
+        "pill": ui_text(language, "PRIVÉ", "PRIVATE"),
+        "found": ui_text(language, "trouvé", "found"),
+        "none": ui_text(language, "0 résultat", "no result"),
+        "account": ui_text(language, "Compte", "Account"),
+        "newtab": ui_text(language, "Nouvel onglet", "New tab"),
+    })
+    .to_string();
+    page = page
+        .replace("%STRINGS%", &strings)
+        .replace("%ENGINE%", engine_name);
+    page.replace(
         "</body>",
         if private {
             "<script>document.documentElement.dataset.private='1'</script></body>"
@@ -324,6 +404,7 @@ mod tests {
             engine: "Kitten Search",
             private: true,
             downloads: 1,
+            account: "Principal",
         });
         for key in [
             "\"tabs\"",
@@ -336,6 +417,7 @@ mod tests {
             "\"engine\"",
             "\"private\"",
             "\"downloads\"",
+            "\"account\"",
         ] {
             assert!(json.contains(key), "missing {key} in {json}");
         }
@@ -345,15 +427,50 @@ mod tests {
 
     #[test]
     fn html_names_the_active_engine_and_has_no_placeholder_left() {
-        let page = html(false, "Kitten Search");
+        let page = html(false, "Kitten Search", UiLanguage::French);
         assert!(page.contains("Rechercher avec Kitten Search"));
         assert!(!page.contains("%ENGINE%"));
+        assert!(!page.contains("%C_"), "no label token left");
+        assert!(!page.contains("%STRINGS%"), "strings injected");
         assert!(page.contains("window.chrome.webview"));
     }
 
     #[test]
+    fn the_chrome_follows_the_selected_language() {
+        let page = html(false, "Kitten Search", UiLanguage::English);
+        assert!(page.contains("New tab"));
+        assert!(page.contains("Search with Kitten Search or type an address"));
+        assert!(!page.contains("Nouvel onglet"));
+        assert!(!page.contains("Rechercher dans la page"));
+        let german = html(false, "Kitten Search", UiLanguage::German);
+        assert!(german.contains("Einstellungen"));
+        assert!(german.contains("Neuer Tab"));
+    }
+
+    #[test]
+    fn the_chrome_shows_the_active_account() {
+        let tabs: Vec<TabView> = Vec::new();
+        let bookmarks: Vec<String> = Vec::new();
+        let json = state_json(&ChromeState {
+            tabs: &tabs,
+            url: "",
+            bookmarked: false,
+            protection: true,
+            blocked: 0,
+            bookmarks: &bookmarks,
+            safe_view: false,
+            engine: "Kitten Search",
+            private: false,
+            downloads: 0,
+            account: "Travail",
+        });
+        assert!(json.contains("\"account\":\"Travail\""), "{json}");
+        assert!(html(false, "Kitten Search", UiLanguage::French).contains("acctline"));
+    }
+
+    #[test]
     fn private_chrome_is_marked() {
-        assert!(html(true, "Kitten Search").contains("dataset.private"));
-        assert!(!html(false, "Kitten Search").contains("dataset.private"));
+        assert!(html(true, "Kitten Search", UiLanguage::French).contains("dataset.private"));
+        assert!(!html(false, "Kitten Search", UiLanguage::French).contains("dataset.private"));
     }
 }

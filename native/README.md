@@ -19,7 +19,7 @@ implementation only; `cargo` never builds it.
 |---|---|
 | `main.rs` | window, views, `App` state, chrome commands, shortcuts, event wiring |
 | `chrome.rs` | tab strip, toolbar, shields, bookmarks bar, find bar (HTML + JSON state) |
-| `pages.rs` | new tab, shields, settings, history, bookmarks, error pages |
+| `pages.rs` | new tab, shields, settings, accounts, history, bookmarks, error pages |
 | `downloads.rs` | download file naming and `kitten://downloads` |
 | `selfcheck.rs` | headless `--self-test` |
 | `safeview_async.rs` | worker-thread Safe View fetch, timer polled render |
@@ -27,7 +27,8 @@ implementation only; `cargo` never builds it.
 | `search.rs` | engine table, local `kitten://search` endpoint, query codecs |
 | `local_search.rs` | inverted index, BM25 ranking, page-text ingestion |
 | `store.rs`, `prefs.rs`, `session.rs`, `history.rs`, `profile.rs` | persistence |
-| `localization.rs` | ten languages for built-in pages |
+| `localization.rs` | ten languages for the built-in pages and the chrome |
+| `accounts.rs` | local accounts: names, active folder, creation, switching, limits |
 | `reader.rs`, `safe_view.rs` | sanitized reader output |
 | `url_input.rs`, `tab.rs` | address resolution, per-tab history helper |
 

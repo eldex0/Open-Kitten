@@ -11,10 +11,12 @@ Open Kitten 2.0 is a Rust-native browser for Windows:
    primitives, URL policy), and **`kitten-security-core`** filters tracking hosts
    and parameters. Both are pure Rust libraries with no runtime dependency.
 4. **Kitten Search** is the default engine and it runs locally: `local_search.rs`
-   ships a curated index, folds accents, ranks title/host/tags/description and
-   grows the index with visited pages and bookmarks; `kitten://search` renders
-   the results, `kitten://index` shows and clears what the engine knows, and no
-   query leaves the machine.
+   builds an inverted index (term → postings with term frequencies) over a
+   curated catalogue plus the text of the pages you visit, extracts through
+   WebView2, and ranks with BM25 over weighted fields. Accent folding, French/
+   English stemming, prefix expansion, quoted phrases and the `site:` / `intitle:`
+   filters work offline; `kitten://search` renders the results, `kitten://index`
+   shows the vocabulary and clears visited pages, and no query leaves the machine.
 
 Release contents: `OpenKitten.exe`, `WebView2Loader.dll`, and (for the legacy
 Qt build only) the Qt runtime. User profiles, caches and sessions are never

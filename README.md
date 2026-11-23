@@ -27,14 +27,17 @@ Interface (HTML/CSS chrome rendered in its own WebView2 view):
 Behaviour:
 
 - **Kitten Search is the default engine and it is local.** Queries are answered
-  on this machine from an index shipped inside the executable (about 60 curated
-  sites) that grows with the pages you visit and the bookmarks you save, so
-  `kitten://search?q=…` never leaves the computer. Results are ranked by title,
-  host, tags and description with accent folding, prefix matching and a boost
-  for pages you already use; `kitten://index` shows and clears what the engine
-  knows. The address bar searches with the selected engine; bare hosts are
-  upgraded to HTTPS. Other engines (Brave Search, Qwant, DuckDuckGo) stay
-  selectable in settings, which also shows the active endpoint.
+  on this machine from a real inverted index shipped inside the executable
+  (about 65 curated sites) that grows with the pages you visit and the bookmarks
+  you save: the text of each visited page is extracted through WebView2 and
+  indexed, so `kitten://search?q=…` never leaves the computer. Ranking is BM25
+  over weighted fields (title, tags, host, description, page text) with accent
+  folding, light French/English stemming, prefix expansion, a title-coverage
+  boost, quoted phrases, `site:` and `intitle:` filters, highlighted snippets
+  and a boost for pages you already use; `kitten://index` shows the vocabulary
+  size and clears visited pages. The address bar searches with the selected
+  engine; bare hosts are upgraded to HTTPS. Other engines (Brave Search, Qwant,
+  DuckDuckGo) stay selectable in settings, which also shows the active endpoint.
 - Tracker hosts are blocked before the request leaves the browser, and HTTPS to
   HTTP redirects are refused. Ten languages in the built-in pages, French or
   English in the chrome.
@@ -108,7 +111,7 @@ native/rust/kitten-shell/src/
     policy.rs          navigation and resource policy
     fetch.rs, net.rs   Safe View fetch policy and transport
     search.rs          engine table, local Kitten Search endpoint, query codecs
-    local_search.rs    bundled local index, visit/bookmark ingestion, ranking
+    local_search.rs    inverted index, BM25 ranking, page-text ingestion
     store.rs, prefs.rs, session.rs, history.rs, profile.rs, localization.rs
 native/rust/kitten-engine/     HTML parser, CSS, layout, URL policy (no deps)
 native/rust/security_core/     tracker host/parameter filtering

@@ -30,7 +30,10 @@ pub use fetch::{
     RedirectDecision, MAX_PAGE_BYTES, MAX_REDIRECTS,
 };
 pub use history::{History, HistoryEntry, MAX_HISTORY_ENTRIES};
-pub use local_search::{fold, tokenize, Hit, Index, Origin, Site, MAX_RESULTS};
+pub use local_search::{
+    fold, terms_for_text, tokenize, Document, Hit, Index, Origin, Stats, MAX_BODY_CHARS,
+    MAX_RESULTS,
+};
 pub use localization::{language_code, language_from_code, language_name, ui_text, UiLanguage};
 pub use net::{fetch_safe_view, resolve_redirect_target};
 pub use pages::{

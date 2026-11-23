@@ -1,17 +1,30 @@
-//! Kitten Search, local edition.
+//! Kitten Search, local edition: an inverted index with BM25 ranking.
 //!
-//! There is no server: the index ships inside the executable, grows with the
-//! pages you visit and with your bookmarks, and every query is answered on this
-//! machine. Ranking is a small weighted score over title, host, tags and
-//! description, with accent folding, prefix matching and a personal boost for
-//! pages you actually use.
+//! The engine ships a curated catalogue, indexes the text of the pages you
+//! visit and answers every query on this machine. Documents are tokenised
+//! (accent folding, stop words, light stemming) into weighted term bags; an
+//! inverted index maps each term to `(document, term frequency)` postings and
+//! BM25 ranks the candidates. Prefix expansion, quoted phrases and the
+//! `site:` / `intitle:` operators work without any network access.
+
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
 /// How many pages visited in this profile are kept in the index.
-pub const MAX_VISITED_SITES: usize = 5000;
+pub const MAX_VISITED_SITES: usize = 2000;
 /// How many results a query returns at most.
 pub const MAX_RESULTS: usize = 20;
+/// How many characters of a page body are indexed.
+pub const MAX_BODY_CHARS: usize = 2000;
+/// BM25 term-frequency saturation.
+const K1: f64 = 1.2;
+/// BM25 length normalisation.
+const B: f64 = 0.75;
+/// Weight of a prefix expansion relative to an exact term.
+const PREFIX_WEIGHT: f64 = 0.65;
+/// How many indexed terms one query token may expand to.
+const MAX_EXPANSIONS: usize = 24;
 
 /// Where an index entry came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -26,13 +39,16 @@ pub enum Origin {
     Bookmark,
 }
 
-/// One known site.
+/// One indexed document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Site {
+pub struct Document {
     pub url: String,
     pub title: String,
     #[serde(default)]
     pub description: String,
+    /// Extracted page text, whitespace-collapsed and truncated.
+    #[serde(default)]
+    pub body: String,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -41,19 +57,7 @@ pub struct Site {
     pub origin: Origin,
 }
 
-impl Site {
-    /// Builds a bundled catalogue entry.
-    fn bundled(url: &str, title: &str, description: &str, tags: &[&str]) -> Site {
-        Site {
-            url: url.to_owned(),
-            title: title.to_owned(),
-            description: description.to_owned(),
-            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
-            visits: 0,
-            origin: Origin::Bundled,
-        }
-    }
-
+impl Document {
     /// Host part of the URL, or the URL itself when it cannot be parsed.
     pub fn host(&self) -> String {
         url::Url::parse(&self.url)
@@ -65,6 +69,19 @@ impl Site {
             })
             .unwrap_or_else(|| self.url.clone())
     }
+
+    /// Everything a phrase or operator may match against.
+    fn searchable_text(&self) -> String {
+        format!("{} {} {}", self.title, self.description, self.body)
+    }
+}
+
+impl PartialEq for Index {
+    /// Two indexes are equal when they hold the same documents; the inverted
+    /// index is derived state and is rebuilt from them.
+    fn eq(&self, other: &Self) -> bool {
+        self.documents == other.documents
+    }
 }
 
 /// A ranked search result.
@@ -74,48 +91,163 @@ pub struct Hit {
     pub host: String,
     pub url: String,
     pub snippet: String,
-    pub score: i32,
+    pub score: f64,
     pub personal: bool,
 }
 
-/// The whole local index.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Size and vocabulary of the index, for `kitten://index`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Stats {
+    pub documents: usize,
+    pub terms: usize,
+    pub average_length: f64,
+}
+
+/// Term postings and document lengths: the inverted index itself.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Postings {
+    /// term → `(document position, weighted term frequency)`
+    terms: HashMap<String, Vec<(u32, u16)>>,
+    lengths: Vec<u32>,
+    total_length: u64,
+}
+
+/// Documents plus their inverted index.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Index {
-    #[serde(default)]
-    pub sites: Vec<Site>,
+    /// Serialised documents. Older profiles used `sites`, hence the alias.
+    #[serde(default, alias = "sites")]
+    documents: Vec<Document>,
+    #[serde(skip)]
+    postings: Postings,
 }
 
 impl Index {
     /// The catalogue that ships with the browser.
     pub fn bundled() -> Index {
-        Index {
-            sites: bundled_sites(),
+        let mut index = Index::default();
+        for document in bundled_documents() {
+            index.insert(document);
         }
+        index
     }
 
     /// Adds every bundled entry missing from this index, so an upgraded binary
     /// brings new sites without dropping the user's own entries.
     pub fn merged_with_bundled(mut self) -> Index {
-        for site in bundled_sites() {
-            if !self.sites.iter().any(|existing| existing.url == site.url) {
-                self.sites.push(site);
+        for document in bundled_documents() {
+            if !self
+                .documents
+                .iter()
+                .any(|existing| existing.url == document.url)
+            {
+                self.insert(document);
             }
         }
         self
     }
 
-    /// Number of indexed sites.
-    pub fn len(&self) -> usize {
-        self.sites.len()
+    /// Rebuilds the inverted index from the documents (after deserialising).
+    pub fn rebuild(&mut self) {
+        let mut postings = Postings::default();
+        for (position, document) in self.documents.iter().enumerate() {
+            let bag = document_bag(document);
+            let length: u32 = bag.values().map(|weight| *weight as u32).sum();
+            postings.lengths.push(length);
+            postings.total_length += length as u64;
+            for (term, frequency) in bag {
+                postings
+                    .terms
+                    .entry(term)
+                    .or_default()
+                    .push((position as u32, frequency));
+            }
+        }
+        self.postings = postings;
     }
 
-    /// Whether the index knows no site at all.
+    /// Number of indexed documents.
+    pub fn len(&self) -> usize {
+        self.documents.len()
+    }
+
+    /// Whether the index knows no document at all.
     pub fn is_empty(&self) -> bool {
-        self.sites.is_empty()
+        self.documents.is_empty()
+    }
+
+    /// Every indexed document (used by `kitten://index`).
+    pub fn documents(&self) -> &[Document] {
+        &self.documents
+    }
+
+    /// Index vocabulary and size.
+    pub fn stats(&self) -> Stats {
+        let count = self.documents.len();
+        Stats {
+            documents: count,
+            terms: self.postings.terms.len(),
+            average_length: if count == 0 {
+                0.0
+            } else {
+                self.postings.total_length as f64 / count as f64
+            },
+        }
     }
 
     fn position(&self, url: &str) -> Option<usize> {
-        self.sites.iter().position(|site| site.url == url)
+        self.documents
+            .iter()
+            .position(|document| document.url == url)
+    }
+
+    fn insert(&mut self, document: Document) {
+        let position = self.documents.len() as u32;
+        let bag = document_bag(&document);
+        let length: u32 = bag.values().map(|weight| *weight as u32).sum();
+        self.postings.lengths.push(length);
+        self.postings.total_length += length as u64;
+        for (term, frequency) in bag {
+            self.postings
+                .terms
+                .entry(term)
+                .or_default()
+                .push((position, frequency));
+        }
+        self.documents.push(document);
+    }
+
+    /// Replaces a document and keeps the inverted index consistent.
+    fn replace(&mut self, position: usize, document: Document) {
+        let old_bag = document_bag(&self.documents[position]);
+        let old_length: u32 = old_bag.values().map(|weight| *weight as u32).sum();
+        self.postings.total_length = self.postings.total_length.saturating_sub(old_length as u64);
+        for term in old_bag.keys() {
+            let empty = match self.postings.terms.get_mut(term) {
+                Some(list) => {
+                    list.retain(|(document, _)| *document != position as u32);
+                    list.is_empty()
+                }
+                None => false,
+            };
+            if empty {
+                self.postings.terms.remove(term);
+            }
+        }
+        let bag = document_bag(&document);
+        let length: u32 = bag.values().map(|weight| *weight as u32).sum();
+        if let Some(slot) = self.postings.lengths.get_mut(position) {
+            *slot = length;
+        }
+        self.postings.total_length += length as u64;
+        for (term, frequency) in bag {
+            self.postings
+                .terms
+                .entry(term)
+                .or_default()
+                .push((position as u32, frequency));
+        }
+        self.documents[position] = document;
     }
 
     /// Records a visit; returns `true` when the index changed.
@@ -123,32 +255,36 @@ impl Index {
         if !is_indexable(url) {
             return false;
         }
+        let title = title.trim();
         match self.position(url) {
-            Some(index) => {
-                let site = &mut self.sites[index];
-                site.visits = site.visits.saturating_add(1);
-                let title = title.trim();
-                if !title.is_empty() && (site.title.is_empty() || site.origin == Origin::Visited) {
-                    site.title = title.to_owned();
+            Some(position) => {
+                let mut document = self.documents[position].clone();
+                document.visits = document.visits.saturating_add(1);
+                if !title.is_empty()
+                    && (document.title.is_empty() || document.origin == Origin::Visited)
+                {
+                    document.title = title.to_owned();
                 }
-                if site.origin == Origin::Bundled && site.visits > 3 {
-                    site.origin = Origin::Visited;
+                if document.origin == Origin::Bundled && document.visits > 3 {
+                    document.origin = Origin::Visited;
                 }
+                self.replace(position, document);
                 true
             }
             None => {
-                let mut site = Site {
+                let mut document = Document {
                     url: url.to_owned(),
-                    title: title.trim().to_owned(),
+                    title: title.to_owned(),
                     description: String::new(),
+                    body: String::new(),
                     tags: Vec::new(),
                     visits: 1,
                     origin: Origin::Visited,
                 };
-                if site.title.is_empty() {
-                    site.title = site.host();
+                if document.title.is_empty() {
+                    document.title = document.host();
                 }
-                self.sites.push(site);
+                self.insert(document);
                 self.trim_visited();
                 true
             }
@@ -162,15 +298,66 @@ impl Index {
             return false;
         }
         match self.position(url) {
-            Some(index) => {
-                let site = &mut self.sites[index];
-                if site.title == title {
+            Some(position) => {
+                let mut document = self.documents[position].clone();
+                if document.title == title {
                     return false;
                 }
-                site.title = title.to_owned();
+                document.title = title.to_owned();
+                self.replace(position, document);
                 true
             }
             None => self.record_visit(url, title),
+        }
+    }
+
+    /// Indexes the text of a visited page.
+    pub fn record_page(&mut self, url: &str, title: &str, body: &str) -> bool {
+        if !is_indexable(url) {
+            return false;
+        }
+        let body = normalize_text(body, MAX_BODY_CHARS);
+        let title = title.trim();
+        if body.is_empty() && title.is_empty() {
+            return false;
+        }
+        match self.position(url) {
+            Some(position) => {
+                let mut document = self.documents[position].clone();
+                if !title.is_empty() && document.title != title {
+                    document.title = title.to_owned();
+                }
+                if !body.is_empty() && document.body != body {
+                    document.body = body;
+                }
+                if document.description.is_empty() && !document.body.is_empty() {
+                    document.description = summarize(&document.body, 180);
+                }
+                if document.origin == Origin::Bundled {
+                    document.origin = Origin::Visited;
+                }
+                self.replace(position, document);
+                true
+            }
+            None => {
+                let body = body;
+                let mut document = Document {
+                    url: url.to_owned(),
+                    title: title.to_owned(),
+                    description: String::new(),
+                    body,
+                    tags: Vec::new(),
+                    visits: 1,
+                    origin: Origin::Visited,
+                };
+                if document.title.is_empty() {
+                    document.title = document.host();
+                }
+                document.description = summarize(&document.body, 180);
+                self.insert(document);
+                self.trim_visited();
+                true
+            }
         }
     }
 
@@ -179,167 +366,288 @@ impl Index {
         if !is_indexable(url) {
             return false;
         }
-        if let Some(index) = self.position(url) {
-            let site = &mut self.sites[index];
-            if site.origin == Origin::Bookmark {
+        if let Some(position) = self.position(url) {
+            let mut document = self.documents[position].clone();
+            if document.origin == Origin::Bookmark {
                 return false;
             }
-            site.origin = Origin::Bookmark;
+            document.origin = Origin::Bookmark;
+            self.replace(position, document);
             return true;
         }
-        let mut site = Site {
+        let mut document = Document {
             url: url.to_owned(),
             title: String::new(),
             description: String::new(),
+            body: String::new(),
             tags: Vec::new(),
             visits: 0,
             origin: Origin::Bookmark,
         };
-        site.title = site.host();
-        self.sites.push(site);
+        document.title = document.host();
+        self.insert(document);
         true
+    }
+
+    /// Drops visited pages, keeping the bundled catalogue and bookmarks.
+    pub fn forget_visits(&mut self) {
+        self.documents
+            .retain(|document| document.origin != Origin::Visited);
+        self.rebuild();
     }
 
     /// Drops the least useful visited pages once the cap is reached.
     fn trim_visited(&mut self) {
         let visited = self
-            .sites
+            .documents
             .iter()
-            .filter(|site| site.origin == Origin::Visited)
+            .filter(|document| document.origin == Origin::Visited)
             .count();
         if visited <= MAX_VISITED_SITES {
             return;
         }
-        if let Some(index) = self
-            .sites
+        if let Some(position) = self
+            .documents
             .iter()
             .enumerate()
-            .filter(|(_, site)| site.origin == Origin::Visited)
-            .min_by_key(|(_, site)| site.visits)
-            .map(|(index, _)| index)
+            .filter(|(_, document)| document.origin == Origin::Visited)
+            .min_by_key(|(_, document)| document.visits)
+            .map(|(position, _)| position)
         {
-            self.sites.remove(index);
+            self.documents.remove(position);
+            self.rebuild();
         }
     }
 
-    /// Searches the local index and returns the best `limit` results.
+    /// Answers a query from the inverted index, ranked with BM25.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
-        let tokens = tokenize(&fold(query));
-        if tokens.is_empty() {
+        let parsed = ParsedQuery::parse(query);
+        if parsed.is_empty() || self.documents.is_empty() {
             return Vec::new();
         }
-        let phrase = tokens.join(" ");
-        let mut hits: Vec<(usize, Hit)> = Vec::new();
-        for (order, site) in self.sites.iter().enumerate() {
-            let title = fold(&site.title);
-            let description = fold(&site.description);
-            let host = fold(&site.host());
-            let url = fold(&site.url);
-            let tags = fold(&site.tags.join(" "));
-            let title_words = tokenize(&title);
-            let tag_words = tokenize(&tags);
+        let count = self.documents.len() as f64;
+        let average_length = if self.postings.total_length == 0 {
+            1.0
+        } else {
+            self.postings.total_length as f64 / count
+        };
 
-            let mut score = 0i32;
-            let mut matched = 0usize;
-            for token in &tokens {
-                let mut found = false;
-                if title_words.iter().any(|word| word == token) {
-                    score += 12;
-                    found = true;
-                } else if token.len() >= 2 && title_words.iter().any(|word| word.starts_with(token))
-                {
-                    score += 9;
-                    found = true;
-                }
-                if tag_words.iter().any(|word| word == token) {
-                    score += 8;
-                    found = true;
-                } else if token.len() >= 2 && tag_words.iter().any(|word| word.starts_with(token)) {
-                    score += 5;
-                    found = true;
-                }
-                if host == *token || host.starts_with(&format!("{token}.")) || host.contains(token)
-                {
-                    score += 6;
-                    found = true;
-                }
-                if description.contains(token) {
-                    score += 3;
-                    found = true;
-                }
-                if url.contains(token) {
-                    score += 1;
-                    found = true;
-                }
-                if found {
-                    matched += 1;
+        let mut scores: HashMap<usize, f64> = HashMap::new();
+        for term in parsed.terms.iter().chain(parsed.title_terms.iter()) {
+            self.score_term(term, 1.0, &mut scores, average_length);
+        }
+        // A query made only of filters (a quoted phrase, `site:`) still needs
+        // candidates: every document, kept or rejected by the filters below.
+        if parsed.terms.is_empty() && parsed.title_terms.is_empty() {
+            for position in 0..self.documents.len() {
+                scores.insert(position, 1.0);
+            }
+        }
+
+        let mut hits: Vec<(usize, Hit)> = Vec::new();
+        for (position, base) in scores {
+            let document = &self.documents[position];
+            if let Some(site) = &parsed.site {
+                let host = fold(&document.host());
+                if !(host == *site || host.ends_with(&format!(".{site}"))) {
+                    continue;
                 }
             }
-            if matched == 0 {
-                continue;
+            if !parsed.title_terms.is_empty() {
+                let title_terms = terms_for_text(&document.title);
+                let all_present = parsed
+                    .title_terms
+                    .iter()
+                    .all(|wanted| title_terms.iter().any(|term| term.starts_with(wanted)));
+                if !all_present {
+                    continue;
+                }
             }
-            // A result matching only part of the query is still offered, but
-            // behind the ones matching all of it.
-            if matched < tokens.len() {
-                score -= 7 * (tokens.len() - matched) as i32;
+            if !parsed.phrases.is_empty() {
+                let text = fold(&document.searchable_text());
+                if !parsed.phrases.iter().all(|phrase| text.contains(phrase)) {
+                    continue;
+                }
             }
-            if title.contains(&phrase) {
-                score += 16;
-            }
-            if url.contains(&phrase) {
-                score += 4;
+            let mut score = base;
+            score += parsed.phrases.len() as f64 * 4.0;
+            // A page whose title the query covers almost entirely is the page
+            // the user means: this is what puts `wikipédia` on fr.wikipedia
+            // rather than on the longer English title.
+            let title_terms = terms_for_text(&document.title);
+            if !title_terms.is_empty() && !parsed.terms.is_empty() {
+                let covered = title_terms
+                    .iter()
+                    .filter(|term| {
+                        parsed
+                            .terms
+                            .iter()
+                            .any(|query| term.starts_with(query.as_str()))
+                    })
+                    .count();
+                score *= 1.0 + 0.25 * (covered as f64 / title_terms.len() as f64);
             }
             // Pages this profile actually uses rank higher.
-            score += (site.visits.min(20) as i32) * 3;
-            if site.origin == Origin::Bookmark {
-                score += 6;
+            score *= 1.0 + 0.04 * document.visits.min(20) as f64;
+            if document.origin == Origin::Bookmark {
+                score += 1.5;
             }
-            if score <= 0 {
+            if score <= 0.0 {
                 continue;
             }
-            let snippet = if site.description.is_empty() {
-                host.clone()
-            } else {
-                site.description.clone()
-            };
             hits.push((
-                order,
+                position,
                 Hit {
-                    title: if site.title.is_empty() {
-                        site.host()
+                    title: if document.title.is_empty() {
+                        document.host()
                     } else {
-                        site.title.clone()
+                        document.title.clone()
                     },
-                    host,
-                    url: site.url.clone(),
-                    snippet,
+                    host: fold(&document.host()),
+                    url: document.url.clone(),
+                    snippet: snippet_for(document, &parsed.terms),
                     score,
-                    personal: site.origin != Origin::Bundled,
+                    personal: document.origin != Origin::Bundled,
                 },
             ));
         }
-        // Equal scores keep the catalogue order (curated, French-first) so the
-        // ranking is stable instead of alphabetical.
-        hits.sort_by(|(left_order, left), (right_order, right)| {
+        hits.sort_by(|(left_position, left), (right_position, right)| {
             right
                 .score
-                .cmp(&left.score)
-                .then_with(|| left_order.cmp(right_order))
-                .then_with(|| left.title.cmp(&right.title))
+                .partial_cmp(&left.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    self.documents[*right_position]
+                        .visits
+                        .cmp(&self.documents[*left_position].visits)
+                })
+                .then_with(|| left_position.cmp(right_position))
         });
         hits.truncate(limit.min(MAX_RESULTS));
         hits.into_iter().map(|(_, hit)| hit).collect()
     }
 
+    /// Scores every posting of one term (or of its prefix expansions).
+    fn score_term(
+        &self,
+        token: &str,
+        weight: f64,
+        scores: &mut HashMap<usize, f64>,
+        average_length: f64,
+    ) {
+        if let Some(list) = self.postings.terms.get(token) {
+            self.add_posting_scores(list, weight, scores, average_length);
+            return;
+        }
+        let mut expansions: Vec<&String> = self
+            .postings
+            .terms
+            .keys()
+            .filter(|term| term.starts_with(token))
+            .take(MAX_EXPANSIONS)
+            .collect();
+        expansions.sort();
+        for term in expansions {
+            if let Some(list) = self.postings.terms.get(term) {
+                self.add_posting_scores(list, weight * PREFIX_WEIGHT, scores, average_length);
+            }
+        }
+    }
+
+    fn add_posting_scores(
+        &self,
+        list: &[(u32, u16)],
+        weight: f64,
+        scores: &mut HashMap<usize, f64>,
+        average_length: f64,
+    ) {
+        let document_count = self.documents.len() as f64;
+        let frequency = list.len() as f64;
+        let idf = (((document_count - frequency + 0.5) / (frequency + 0.5)) + 1.0).ln();
+        for (position, term_frequency) in list {
+            let length = self
+                .postings
+                .lengths
+                .get(*position as usize)
+                .copied()
+                .unwrap_or(0) as f64;
+            let tf = *term_frequency as f64;
+            let score =
+                idf * (tf * (K1 + 1.0)) / (tf + K1 * (1.0 - B + B * length / average_length));
+            *scores.entry(*position as usize).or_insert(0.0) += score * weight;
+        }
+    }
+
     /// A few sites to suggest when a query finds nothing: the most useful
     /// entries of the catalogue, in curated order.
-    pub fn suggestions(&self, limit: usize) -> Vec<Site> {
-        self.sites
+    pub fn suggestions(&self, limit: usize) -> Vec<Document> {
+        self.documents
             .iter()
-            .filter(|site| site.origin == Origin::Bundled)
+            .filter(|document| document.origin == Origin::Bundled)
             .take(limit)
             .cloned()
             .collect()
+    }
+}
+
+/// A query broken into its parts.
+#[derive(Debug, Default, PartialEq)]
+struct ParsedQuery {
+    terms: Vec<String>,
+    phrases: Vec<String>,
+    site: Option<String>,
+    title_terms: Vec<String>,
+}
+
+impl ParsedQuery {
+    fn parse(query: &str) -> ParsedQuery {
+        let mut parsed = ParsedQuery::default();
+        let mut rest = query.to_owned();
+        while let Some(open) = rest.find('"') {
+            let Some(close) = rest[open + 1..].find('"') else {
+                break;
+            };
+            let phrase = rest[open + 1..open + 1 + close].to_owned();
+            let folded = fold(&phrase)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !folded.is_empty() {
+                parsed.phrases.push(folded);
+            }
+            rest.replace_range(open..open + close + 2, " ");
+        }
+        for raw in rest.split_whitespace() {
+            let lower = raw.to_lowercase();
+            if let Some(site) = lower.strip_prefix("site:") {
+                let site = fold(site.trim().trim_start_matches("www.").trim_end_matches('/'));
+                if !site.is_empty() {
+                    parsed.site = Some(site);
+                }
+                continue;
+            }
+            if let Some(rest) = lower.strip_prefix("intitle:") {
+                for term in terms_for_text(rest) {
+                    if !parsed.title_terms.contains(&term) {
+                        parsed.title_terms.push(term);
+                    }
+                }
+                continue;
+            }
+            for term in terms_for_text(raw) {
+                if !parsed.terms.contains(&term) {
+                    parsed.terms.push(term);
+                }
+            }
+        }
+        parsed
+    }
+
+    fn is_empty(&self) -> bool {
+        self.terms.is_empty()
+            && self.phrases.is_empty()
+            && self.title_terms.is_empty()
+            && self.site.is_none()
     }
 }
 
@@ -371,22 +679,148 @@ pub fn fold(text: &str) -> String {
     output
 }
 
-/// Splits text into lowercase word tokens (accent folding applied first).
+/// Splits text into folded word tokens (duplicates kept, so term frequencies
+/// are meaningful).
 pub fn tokenize(text: &str) -> Vec<String> {
-    let folded = fold(text);
-    let mut tokens: Vec<String> = Vec::new();
-    for token in folded
+    fold(text)
         .split(|character: char| !character.is_alphanumeric())
         .filter(|token| !token.is_empty())
-    {
-        if !tokens.iter().any(|existing| existing == token) {
-            tokens.push(token.to_owned());
-        }
-    }
-    tokens
+        .map(str::to_owned)
+        .collect()
 }
 
-fn bundled_sites() -> Vec<Site> {
+/// Indexable terms of a text: folded, stemmed, stop words removed.
+pub fn terms_for_text(text: &str) -> Vec<String> {
+    tokenize(text)
+        .into_iter()
+        .map(|token| stem(&token))
+        .filter(|token| token.len() > 1 && !is_stop_word(token))
+        .collect()
+}
+
+/// Weighted bag of terms for one document (title, tags and host count more).
+fn document_bag(document: &Document) -> HashMap<String, u16> {
+    let mut bag: HashMap<String, u16> = HashMap::new();
+    add_terms(&mut bag, &document.title, 3);
+    add_terms(&mut bag, &document.tags.join(" "), 2);
+    add_terms(&mut bag, &document.host(), 2);
+    add_terms(&mut bag, &document.description, 1);
+    add_terms(&mut bag, &document.body, 1);
+    bag
+}
+
+fn add_terms(bag: &mut HashMap<String, u16>, text: &str, weight: u16) {
+    for term in terms_for_text(text) {
+        let slot = bag.entry(term).or_insert(0);
+        *slot = slot.saturating_add(weight);
+    }
+}
+
+/// Very light French/English stemmer: plurals and the most common suffixes.
+fn stem(token: &str) -> String {
+    for suffix in ["ements", "ement", "ations", "ation", "iques", "ique"] {
+        if token.len() >= suffix.len() + 4 && token.ends_with(suffix) {
+            return token[..token.len() - suffix.len()].to_owned();
+        }
+    }
+    for suffix in ["euses", "euse", "eurs", "eur", "ies"] {
+        if token.len() >= suffix.len() + 3 && token.ends_with(suffix) {
+            return token[..token.len() - suffix.len()].to_owned();
+        }
+    }
+    if token.len() >= 4
+        && token.ends_with('s')
+        && !token.ends_with("ss")
+        && !token.ends_with("us")
+        && !token.ends_with("is")
+    {
+        return token[..token.len() - 1].to_owned();
+    }
+    token.to_owned()
+}
+
+fn is_stop_word(token: &str) -> bool {
+    const STOP_WORDS: &[&str] = &[
+        "a", "au", "aux", "avec", "ce", "ces", "cet", "cette", "dans", "de", "des", "du", "elle",
+        "en", "est", "et", "eu", "il", "ils", "je", "la", "le", "les", "leur", "lui", "ma", "mais",
+        "me", "mes", "mon", "ne", "nos", "notre", "nous", "on", "ou", "par", "pas", "pour", "que",
+        "qui", "sa", "se", "ses", "son", "sont", "sur", "ta", "te", "tes", "toi", "ton", "tu",
+        "un", "une", "vos", "votre", "vous", "y", "an", "and", "are", "as", "at", "be", "been",
+        "by", "for", "from", "has", "have", "he", "her", "his", "in", "is", "it", "its", "of",
+        "on", "or", "she", "that", "the", "their", "them", "then", "these", "they", "this",
+        "those", "to", "was", "were", "what", "when", "where", "which", "who", "will", "with",
+        "you", "your",
+    ];
+    STOP_WORDS.contains(&token)
+}
+
+/// Collapses whitespace and truncates on a character boundary.
+fn normalize_text(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate(&collapsed, max_chars)
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut output: String = text.chars().take(max_chars).collect();
+    if let Some(position) = output.rfind(' ') {
+        output.truncate(position);
+    }
+    output
+}
+
+fn summarize(text: &str, max_chars: usize) -> String {
+    truncate(text, max_chars)
+}
+
+/// A window of the page text around the first matching terms.
+fn snippet_for(document: &Document, terms: &[String]) -> String {
+    let source = if document.body.trim().is_empty() {
+        document.description.as_str()
+    } else {
+        document.body.as_str()
+    };
+    if source.trim().is_empty() {
+        return document.host();
+    }
+    let words: Vec<&str> = source.split_whitespace().collect();
+    if terms.is_empty() || words.len() <= 26 {
+        return truncate(&words.join(" "), 240);
+    }
+    let window = 26usize;
+    let mut best_start = 0usize;
+    let mut best_matches = 0usize;
+    let mut start = 0usize;
+    while start < words.len() {
+        let end = (start + window).min(words.len());
+        let chunk = fold(&words[start..end].join(" "));
+        let matches = terms
+            .iter()
+            .filter(|term| chunk.contains(term.as_str()))
+            .count();
+        if matches > best_matches {
+            best_matches = matches;
+            best_start = start;
+        }
+        if end == words.len() {
+            break;
+        }
+        start += 6;
+    }
+    let end = (best_start + window).min(words.len());
+    let mut snippet = words[best_start..end].join(" ");
+    if best_start > 0 {
+        snippet.insert_str(0, "… ");
+    }
+    if end < words.len() {
+        snippet.push_str(" …");
+    }
+    truncate(&snippet, 240)
+}
+
+fn bundled_documents() -> Vec<Document> {
     const CATALOGUE: &[(&str, &str, &str, &[&str])] = &[
         (
             "https://fr.wikipedia.org/",
@@ -775,7 +1209,15 @@ fn bundled_sites() -> Vec<Site> {
     ];
     CATALOGUE
         .iter()
-        .map(|(url, title, description, tags)| Site::bundled(url, title, description, tags))
+        .map(|(url, title, description, tags)| Document {
+            url: (*url).to_owned(),
+            title: (*title).to_owned(),
+            description: (*description).to_owned(),
+            body: String::new(),
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            visits: 0,
+            origin: Origin::Bundled,
+        })
         .collect()
 }
 
@@ -783,19 +1225,36 @@ fn bundled_sites() -> Vec<Site> {
 mod tests {
     use super::*;
 
+    fn doc(url: &str, title: &str, body: &str) -> Document {
+        Document {
+            url: url.to_owned(),
+            title: title.to_owned(),
+            description: String::new(),
+            body: body.to_owned(),
+            tags: Vec::new(),
+            visits: 0,
+            origin: Origin::Visited,
+        }
+    }
+
     #[test]
     fn the_bundled_catalogue_is_usable() {
         let index = Index::bundled();
-        assert!(index.len() >= 40, "only {} sites", index.len());
-        let mut urls: Vec<&str> = index.sites.iter().map(|site| site.url.as_str()).collect();
+        assert!(index.len() >= 40, "only {} documents", index.len());
+        let mut urls: Vec<&str> = index
+            .documents()
+            .iter()
+            .map(|doc| doc.url.as_str())
+            .collect();
         let before = urls.len();
         urls.sort_unstable();
         urls.dedup();
         assert_eq!(urls.len(), before, "duplicate url in the catalogue");
         assert!(index
-            .sites
+            .documents()
             .iter()
-            .all(|site| site.url.starts_with("https://")));
+            .all(|document| document.url.starts_with("https://")));
+        assert!(index.stats().terms > 200, "vocabulary {:?}", index.stats());
     }
 
     #[test]
@@ -812,6 +1271,111 @@ mod tests {
         assert_eq!(index.search("meteo", 3)[0].host, "meteofrance.com");
         assert_eq!(index.search("wikip", 3)[0].host, "fr.wikipedia.org");
         assert!(!index.search("legifrance lo", 3).is_empty());
+    }
+
+    #[test]
+    fn stemming_meets_the_index() {
+        let mut index = Index::default();
+        index.insert(doc(
+            "https://a.example/",
+            "Vidéos de cuisine",
+            "Des vidéos et des recettes.",
+        ));
+        assert_eq!(index.search("video", 5).len(), 1);
+        assert_eq!(index.search("recette", 5).len(), 1);
+    }
+
+    #[test]
+    fn rare_terms_outrank_common_ones() {
+        let mut index = Index::default();
+        for position in 0..5 {
+            index.insert(doc(
+                &format!("https://common{position}.example/"),
+                "Rust tutorial",
+                "A page about rust and programming.",
+            ));
+        }
+        index.insert(doc(
+            "https://rare.example/",
+            "Rust borrow checker",
+            "Explains the borrow checker rule.",
+        ));
+        index.insert(doc(
+            "https://noise.example/",
+            "Cooking",
+            "Nothing technical here.",
+        ));
+        let hits = index.search("borrow", 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://rare.example/");
+        let rust = index.search("rust", 10);
+        assert_eq!(
+            rust.len(),
+            6,
+            "five common pages plus the borrow checker page"
+        );
+        assert!(rust.iter().all(|hit| hit.score > 0.0));
+    }
+
+    #[test]
+    fn the_title_field_weighs_more_than_the_body() {
+        let mut index = Index::default();
+        index.insert(doc(
+            "https://title.example/",
+            "Météo Paris",
+            "Prévisions pour la semaine.",
+        ));
+        index.insert(doc(
+            "https://body.example/",
+            "Journal du jour",
+            "Un long article qui parle de la météo en passant.",
+        ));
+        let hits = index.search("meteo", 5);
+        assert_eq!(hits[0].url, "https://title.example/");
+        assert!(hits[0].score > hits[1].score);
+    }
+
+    #[test]
+    fn quoted_phrases_must_appear_together() {
+        let mut index = Index::default();
+        index.insert(doc(
+            "https://a.example/",
+            "Le chat noir dort",
+            "Une histoire de chat.",
+        ));
+        index.insert(doc(
+            "https://b.example/",
+            "Le chien noir dort",
+            "Une histoire de chien.",
+        ));
+        let hits = index.search("\"chat noir\"", 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://a.example/");
+        assert!(index.search("\"chien blanc\"", 5).is_empty());
+    }
+
+    #[test]
+    fn site_and_intitle_operators_filter() {
+        let mut index = Index::default();
+        index.insert(doc("https://docs.rust-lang.org/book/", "Le livre Rust", ""));
+        index.insert(doc(
+            "https://blog.example/rust/",
+            "Un article",
+            "Rust partout.",
+        ));
+        let hits = index.search("site:rust-lang.org", 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://docs.rust-lang.org/book/");
+        let titled = index.search("intitle:livre rust", 5);
+        assert_eq!(titled.len(), 1);
+        assert_eq!(titled[0].url, "https://docs.rust-lang.org/book/");
+    }
+
+    #[test]
+    fn stop_words_alone_find_nothing() {
+        let index = Index::bundled();
+        assert!(index.search("le la les de du", 5).is_empty());
+        assert!(index.search("the and of", 5).is_empty());
     }
 
     #[test]
@@ -840,7 +1404,23 @@ mod tests {
         let hits = index.search("rust", 5);
         assert_eq!(hits[0].url, "https://example.org/rust-notes");
         assert!(hits[0].personal);
-        assert_eq!(index.search("rust", 5)[0].title, "Mes notes Rust");
+        assert_eq!(hits[0].title, "Mes notes Rust");
+    }
+
+    #[test]
+    fn page_text_is_indexed_and_searchable() {
+        let mut index = Index::default();
+        index.record_visit("https://blog.example/git", "");
+        assert!(index.record_page(
+            "https://blog.example/git",
+            "Comprendre git rebase",
+            "Le rebase réécrit l'historique. Utilisez le rebase interactif pour nettoyer une branche.",
+        ));
+        let hits = index.search("rebase interactif", 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://blog.example/git");
+        assert!(hits[0].snippet.to_lowercase().contains("rebase"));
+        assert!(index.record_page("https://blog.example/git", "Comprendre git rebase", ""));
     }
 
     #[test]
@@ -854,8 +1434,8 @@ mod tests {
             "repeat visits update instead of duplicating"
         );
         assert!(index.record_title("https://a.example/page", "Titre final"));
-        assert_eq!(index.sites[0].title, "Titre final");
-        assert_eq!(index.sites[0].visits, 2);
+        assert_eq!(index.documents()[0].title, "Titre final");
+        assert_eq!(index.documents()[0].visits, 2);
         assert!(!index.record_visit("kitten://home", "Accueil"));
         assert!(!index.record_visit("ftp://a.example/", "FTP"));
     }
@@ -868,7 +1448,25 @@ mod tests {
         index.record_bookmark("https://b.example/");
         let hits = index.search("example", 5);
         assert_eq!(hits[0].url, "https://b.example/");
-        assert_eq!(index.sites[1].origin, Origin::Bookmark);
+        assert_eq!(index.documents()[1].origin, Origin::Bookmark);
+    }
+
+    #[test]
+    fn forgetting_visits_keeps_the_catalogue_and_bookmarks() {
+        let mut index = Index::bundled();
+        index.record_visit("https://mine.example/", "Mon site");
+        index.record_bookmark("https://kept.example/");
+        index.forget_visits();
+        assert!(index
+            .documents()
+            .iter()
+            .any(|doc| doc.url == "https://kept.example/"));
+        assert!(!index
+            .documents()
+            .iter()
+            .any(|doc| doc.url == "https://mine.example/"));
+        assert!(index.len() >= Index::bundled().len());
+        assert!(!index.search("kept", 5).is_empty());
     }
 
     #[test]
@@ -877,21 +1475,41 @@ mod tests {
         index.record_visit("https://mine.example/", "Mon site");
         let merged = index.merged_with_bundled();
         assert!(merged
-            .sites
+            .documents()
             .iter()
-            .any(|site| site.url == "https://mine.example/"));
+            .any(|doc| doc.url == "https://mine.example/"));
         assert!(merged.len() >= Index::bundled().len());
         let remerged = merged.clone().merged_with_bundled();
         assert_eq!(remerged.len(), merged.len());
+        assert_eq!(
+            remerged.search("wikip", 3).len(),
+            merged.search("wikip", 3).len()
+        );
     }
 
     #[test]
-    fn the_index_round_trips_through_json() {
+    fn the_index_round_trips_through_json_and_rebuilds() {
         let mut index = Index::bundled();
-        index.record_visit("https://a.example/", "A");
+        index.record_page(
+            "https://a.example/",
+            "Page A",
+            "Un contenu avec des mots précis.",
+        );
         let json = serde_json::to_string(&index).unwrap();
-        let decoded: Index = serde_json::from_str(&json).unwrap();
+        let mut decoded: Index = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, index);
+        decoded.rebuild();
+        assert_eq!(decoded.stats().terms, index.stats().terms);
+        assert_eq!(decoded.search("contenu", 5)[0].url, "https://a.example/");
+    }
+
+    #[test]
+    fn an_old_profile_format_still_loads() {
+        let legacy = r#"{"sites":[{"url":"https://old.example/","title":"Ancien site","description":"garde","tags":["vieux"],"visits":2,"origin":"visited"}]}"#;
+        let mut index: Index = serde_json::from_str(legacy).unwrap();
+        index.rebuild();
+        assert_eq!(index.len(), 1);
+        assert_eq!(index.search("ancien", 3)[0].url, "https://old.example/");
     }
 
     #[test]

@@ -78,8 +78,11 @@ impl Store {
     }
 
     /// The local search index; an empty one means "seed it from the catalogue".
+    /// The inverted index is derived from the documents, so it is rebuilt here.
     pub fn load_search_index(&self) -> Index {
-        self.read(SEARCH_INDEX_FILE).unwrap_or_default()
+        let mut index: Index = self.read(SEARCH_INDEX_FILE).unwrap_or_default();
+        index.rebuild();
+        index
     }
 
     pub fn save_search_index(&self, index: &Index) -> std::io::Result<()> {

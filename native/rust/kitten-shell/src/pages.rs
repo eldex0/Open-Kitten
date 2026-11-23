@@ -712,24 +712,24 @@ pub fn index_page(language: UiLanguage, index: &crate::local_search::Index) -> S
     use crate::local_search::Origin;
 
     let bundled = index
-        .sites
+        .documents()
         .iter()
-        .filter(|site| site.origin == Origin::Bundled)
+        .filter(|document| document.origin == Origin::Bundled)
         .count();
     let visited = index
-        .sites
+        .documents()
         .iter()
-        .filter(|site| site.origin == Origin::Visited)
+        .filter(|document| document.origin == Origin::Visited)
         .count();
     let bookmarked = index
-        .sites
+        .documents()
         .iter()
-        .filter(|site| site.origin == Origin::Bookmark)
+        .filter(|document| document.origin == Origin::Bookmark)
         .count();
-    let mut personal: Vec<&crate::local_search::Site> = index
-        .sites
+    let mut personal: Vec<&crate::local_search::Document> = index
+        .documents()
         .iter()
-        .filter(|site| site.origin != Origin::Bundled)
+        .filter(|document| document.origin != Origin::Bundled)
         .collect();
     personal.sort_by(|left, right| {
         right
@@ -761,15 +761,18 @@ pub fn index_page(language: UiLanguage, index: &crate::local_search::Index) -> S
             ))
         );
     }
+    let stats = index.stats();
     let summary = ui_text(
         language,
-        "%1 sites au total : %2 fournis avec le navigateur, %3 visités, %4 favoris.",
-        "%1 sites in total: %2 shipped with the browser, %3 visited, %4 bookmarks.",
+        "%1 sites au total : %2 fournis avec le navigateur, %3 visités, %4 favoris. Index inversé : %5 termes, %6 termes par page en moyenne.",
+        "%1 sites in total: %2 shipped with the browser, %3 visited, %4 bookmarks. Inverted index: %5 terms, %6 terms per page on average.",
     )
     .replace("%1", &index.len().to_string())
     .replace("%2", &bundled.to_string())
     .replace("%3", &visited.to_string())
-    .replace("%4", &bookmarked.to_string());
+    .replace("%4", &bookmarked.to_string())
+    .replace("%5", &stats.terms.to_string())
+    .replace("%6", &format!("{:.0}", stats.average_length));
     template(
         r#"<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>%TITLE%</title><style>%STYLE%

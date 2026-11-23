@@ -17,10 +17,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use kitten_shell::{
     bookmarks_page, chrome, downloads, error_page, evaluate_navigation, evaluate_resource,
     extract_urls, history_page, home_page, human_size, import_bookmarks, language_code,
-    language_from_code, local_search::Index, local_search::Origin, normalized_search_engine,
-    privacy_page, resolve_input, search_engine_name, search_page, search_url, selfcheck,
-    settings_page, DownloadRow, History, NavigationDecision, Session, SessionTab, Store,
-    UiLanguage,
+    language_from_code, local_search::Index, normalized_search_engine, privacy_page, resolve_input,
+    search_engine_name, search_page, search_url, selfcheck, settings_page, DownloadRow, History,
+    NavigationDecision, Session, SessionTab, Store, UiLanguage,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -211,6 +210,31 @@ fn set_view_scripts(view: &WebView, enabled: bool) {
 /// `true` when Ctrl is physically down (WebView2 does not report modifiers).
 fn ctrl_down() -> bool {
     unsafe { GetAsyncKeyState(VK_CONTROL as i32) < 0 }
+}
+
+/// JavaScript that returns the page title and visible text for indexing.
+const EXTRACT_PAGE_SCRIPT: &str = "try{JSON.stringify({title:document.title||'',text:(document.body&&document.body.innerText||'').slice(0,20000)})}catch(e){'null'}";
+
+/// Parses the value produced by [`EXTRACT_PAGE_SCRIPT`].
+fn parse_extraction<E>(result: Result<String, E>) -> Option<(String, String)> {
+    let raw = result.ok()?;
+    let inner = serde_json::from_str::<String>(&raw).ok().unwrap_or(raw);
+    let value: serde_json::Value = serde_json::from_str(&inner).ok()?;
+    let title = value
+        .get("title")
+        .and_then(|field| field.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let text = value
+        .get("text")
+        .and_then(|field| field.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    if title.is_empty() && text.is_empty() {
+        None
+    } else {
+        Some((title, text))
+    }
 }
 
 /// The local query carried by a `kitten://search` address, if it is one.
@@ -724,16 +748,22 @@ impl App {
     /// Answers a query from the local index and renders the results page.
     fn run_local_search(&self, query: &str) {
         let started = Instant::now();
-        let (html, hits) = {
+        let (html, count, top) = {
             let index = self.index.borrow();
             let hits = index.search(query, kitten_shell::MAX_RESULTS);
             let elapsed = started.elapsed().as_millis();
             let html = search_page(self.language.get(), query, &index, &hits, elapsed);
-            (html, hits.len())
+            let top = hits
+                .first()
+                .map(|hit| format!("{} <{}>", hit.host, hit.url));
+            (html, hits.len(), top)
         };
         let address = search_url("kitten", query);
         self.show(&address, &html);
-        stage(&format!("local search {query:?}: {hits} hits"));
+        stage(&format!("local search {query:?}: {count} hits"));
+        if let Some(top) = top {
+            stage(&format!("top hit {top}"));
+        }
     }
 
     /// Saves the index after a change (never in a private window).
@@ -759,6 +789,17 @@ impl App {
             return;
         }
         let changed = self.index.borrow_mut().record_title(url, title);
+        if changed {
+            self.save_index();
+        }
+    }
+
+    /// Indexes the visible text of a page once it has finished loading.
+    fn index_page(&self, url: &str, title: &str, text: &str) {
+        if self.private {
+            return;
+        }
+        let changed = self.index.borrow_mut().record_page(url, title, text);
         if changed {
             self.save_index();
         }
@@ -872,10 +913,7 @@ impl App {
             return true;
         }
         if lower == "kitten://action/forgetvisits" {
-            self.index
-                .borrow_mut()
-                .sites
-                .retain(|site| site.origin != Origin::Bundled);
+            self.index.borrow_mut().forget_visits();
             self.save_index();
             self.show_index();
             return true;
@@ -1682,9 +1720,27 @@ fn install_tab_handlers(
         }
     }
 
-    if app.smoke {
-        if let Ok(registration) = view.on_navigation_completed(|_| {
-            quit();
+    // Index the page text for the local engine, and end smoke runs.
+    {
+        let app = app.clone();
+        if let Ok(registration) = view.on_navigation_completed(move |_| {
+            if app.smoke {
+                quit();
+                return;
+            }
+            let Some(renderer) = app.view_for(tab_id) else {
+                return;
+            };
+            let url = app.tab(tab_id).map(|tab| tab.url).unwrap_or_default();
+            if app.private || !url.starts_with("http") {
+                return;
+            }
+            let app = app.clone();
+            let _ = renderer.execute_script(EXTRACT_PAGE_SCRIPT, move |result| {
+                if let Some((title, text)) = parse_extraction(result) {
+                    app.index_page(&url, &title, &text);
+                }
+            });
         }) {
             registrations.push(registration);
         }
@@ -1986,6 +2042,17 @@ fn main() -> windows_webview::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extraction_parses_the_json_encoded_webview_result() {
+        let payload = r#"{"title":"Exemple","text":"Bonjour le monde"}"#;
+        let raw = serde_json::to_string(payload).unwrap();
+        let parsed = parse_extraction::<()>(Ok(raw)).expect("a page payload");
+        assert_eq!(parsed.0, "Exemple");
+        assert_eq!(parsed.1, "Bonjour le monde");
+        assert!(parse_extraction::<()>(Ok("\"null\"".to_owned())).is_none());
+        assert!(parse_extraction::<()>(Err(())).is_none());
+    }
 
     #[test]
     fn a_creatable_folder_is_detected_as_writable() {

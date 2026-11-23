@@ -103,6 +103,13 @@ fn now_timestamp() -> String {
         .unwrap_or_default()
 }
 
+/// Prints a startup milestone on stderr when `OPEN_KITTEN_DEBUG` is set.
+fn stage(name: &str) {
+    if std::env::var_os("OPEN_KITTEN_DEBUG").is_some() {
+        eprintln!("[stage] {name}");
+    }
+}
+
 /// Root directory for Open Kitten data (`OPEN_KITTEN_DATA_DIR` overrides it).
 fn data_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("OPEN_KITTEN_DATA_DIR") {
@@ -192,6 +199,16 @@ fn permission_label(kind: PermissionKind) -> &'static str {
     }
 }
 
+/// Real client area of a window, measured instead of assumed.
+fn client_size(hwnd: Hwnd) -> (i32, i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let mut rect: windows_sys::Win32::Foundation::RECT = unsafe { std::mem::zeroed() };
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rect);
+    }
+    (rect.right - rect.left, rect.bottom - rect.top)
+}
+
 /// Registers the child-window class used by the chrome strip and every tab.
 fn register_child_class(parent: Hwnd) -> Vec<u16> {
     use windows_sys::Win32::Graphics::Gdi::CreateSolidBrush;
@@ -239,6 +256,14 @@ fn create_child(parent: Hwnd, class: &[u16], x: i32, y: i32, width: i32, height:
 impl App {
     fn chrome_height(&self) -> i32 {
         chrome::height(self.bookmarks_bar.get())
+    }
+
+    /// Current client area, falling back to the last resize event.
+    fn measured_size(&self) -> (i32, i32) {
+        match self.window.get() {
+            Some(hwnd) => client_size(hwnd),
+            None => self.size.get(),
+        }
     }
 
     fn active_index(&self) -> usize {
@@ -392,18 +417,29 @@ impl App {
         }
         let environment_slot = self.environment.borrow();
         let Some(environment) = environment_slot.as_ref() else {
+            eprintln!("[view] tab {tab_id}: no WebView2 environment");
             return false;
         };
         let Some(parent) = self.window.get() else {
+            eprintln!("[view] tab {tab_id}: no window");
             return false;
         };
         let class = self.class.borrow().clone();
-        let (width, height) = self.size.get();
+        let (width, height) = self.measured_size();
         let chrome_height = self.chrome_height();
         let content_height = (height - chrome_height).max(0);
         let hwnd = create_child(parent, &class, 0, chrome_height, width, content_height);
         if hwnd.is_null() {
+            eprintln!(
+                "[view] tab {tab_id}: CreateWindowExW failed: {}",
+                std::io::Error::last_os_error()
+            );
             return false;
+        }
+        // The child must be visible when the controller is created: a controller
+        // built for a hidden window never paints, even after it is shown.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
         }
         let controller = unsafe {
             environment.create_controller_with_options_for_hwnd(
@@ -419,21 +455,30 @@ impl App {
                     }),
             )
         };
-        let Ok(controller) = controller else {
-            unsafe {
-                let _ = DestroyWindow(hwnd);
+        let controller = match controller {
+            Ok(controller) => controller,
+            Err(error) => {
+                eprintln!("[view] tab {tab_id}: controller creation failed: {error:?}");
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return false;
             }
-            return false;
         };
-        let Ok(view) = controller.webview() else {
-            let _ = controller.close();
-            unsafe {
-                let _ = DestroyWindow(hwnd);
+        let view = match controller.webview() {
+            Ok(view) => view,
+            Err(error) => {
+                eprintln!("[view] tab {tab_id}: webview unavailable: {error:?}");
+                let _ = controller.close();
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return false;
             }
-            return false;
         };
         let _ = controller.set_bounds(0, 0, width, content_height);
         let registrations = install_tab_handlers(self, tab_id, &view, &controller);
+        stage(&format!("[view] tab {tab_id}: renderer created"));
         self.views.borrow_mut().push(TabView {
             tab_id,
             hwnd,
@@ -478,7 +523,7 @@ impl App {
         if !self.ensure_view(tab_id) {
             return;
         }
-        let (width, height) = self.size.get();
+        let (width, height) = self.measured_size();
         let chrome_height = self.chrome_height();
         let content_height = (height - chrome_height).max(0);
         let mut active_view = None;
@@ -509,7 +554,7 @@ impl App {
     }
 
     fn layout(&self) {
-        let (width, height) = self.size.get();
+        let (width, height) = self.measured_size();
         let chrome_height = self.chrome_height();
         let content_height = (height - chrome_height).max(0);
         if let Some(hwnd) = self.chrome_hwnd.get() {
@@ -532,8 +577,12 @@ impl App {
         let tab_id = self.active_tab_id();
         self.set_tab_url(tab_id, page_url);
         self.mark_loaded(tab_id);
-        if let Some(view) = self.content_view.borrow().as_ref() {
-            let _ = view.navigate_to_string(html);
+        match self.content_view.borrow().as_ref() {
+            Some(view) => match view.navigate_to_string(html) {
+                Ok(()) => stage(&format!("internal page {page_url}: {} bytes", html.len())),
+                Err(error) => eprintln!("[show] {page_url} failed: {error:?}"),
+            },
+            None => eprintln!("[show] {page_url}: no content view"),
         }
         self.set_scripts(true);
         self.push();
@@ -740,12 +789,16 @@ impl App {
         if self.internal(target) {
             return;
         }
+        stage(&format!("navigate tab {tab_id} -> {target}"));
         self.set_tab_url(tab_id, target);
         self.mark_loaded(tab_id);
         if self.safe_view.get() {
             self.start_safe_view(tab_id, target);
         } else if let Some(view) = self.content_view.borrow().as_ref() {
-            let _ = view.navigate(target);
+            match view.navigate(target) {
+                Ok(()) => stage("navigate accepted"),
+                Err(error) => eprintln!("[navigate] {target} failed: {error:?}"),
+            }
         }
         self.push();
     }
@@ -1466,6 +1519,18 @@ fn main() -> windows_webview::Result<()> {
     if arguments.iter().any(|argument| argument == "--self-test") {
         std::process::exit(selfcheck::run());
     }
+    // WebView2 needs to create subfolders in the user data folder, so make sure
+    // the parent exists before the runtime is asked to build it.
+    let _ = std::fs::create_dir_all(data_dir().join("Default"));
+
+    // Without per-monitor DPI awareness the shell measures the window in scaled
+    // units while WebView2 renders at the real scale, which crops the chrome.
+    let dpi = unsafe {
+        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        )
+    };
+    stage(&format!("per-monitor DPI awareness = {dpi}"));
     let ui_smoke = arguments
         .iter()
         .any(|argument| argument == "--ui-smoke-test");
@@ -1474,6 +1539,18 @@ fn main() -> windows_webview::Result<()> {
         .any(|argument| argument == "--private-smoke-test");
     let private = private_smoke || arguments.iter().any(|argument| argument == "--private");
     let smoke = ui_smoke || private_smoke;
+
+    // WebView2 must be created on a single-threaded apartment (STA). The window
+    // crate does not initialize COM for us, so do it before any WebView2 call.
+    let com = unsafe {
+        windows_sys::Win32::System::Com::CoInitializeEx(
+            std::ptr::null(),
+            windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32,
+        )
+    };
+    if std::env::var_os("OPEN_KITTEN_DEBUG").is_some() {
+        eprintln!("[stage] CoInitializeEx(STA) = 0x{com:08X}");
+    }
 
     let profile_dir = data_dir().join("Default");
     let store = Store::open(&profile_dir);
@@ -1498,15 +1575,22 @@ fn main() -> windows_webview::Result<()> {
         })
         .create()?;
     let window_hwnd = window.hwnd();
-    let (width, height) = window.client_size();
+    stage("window created");
+    let (width, height) = client_size(window_hwnd);
+    stage(&format!("client area {width}x{height}"));
     let class = register_child_class(window_hwnd);
     let chrome_hwnd = create_child(window_hwnd, &class, 0, 0, width, chrome_height);
+    unsafe {
+        let _ = ShowWindow(chrome_hwnd, SW_SHOW);
+    }
+    stage("chrome child created");
 
     let environment = Environment::with_options(
         &EnvironmentOptions::new()
             .user_data_folder(profile_dir.to_string_lossy().as_ref())
             .language(&prefs.language),
     )?;
+    stage("environment ready");
 
     let chrome_controller = unsafe {
         environment.create_controller_with_options_for_hwnd(
@@ -1521,8 +1605,10 @@ fn main() -> windows_webview::Result<()> {
                 }),
         )?
     };
+    stage("chrome controller ready");
     let _ = chrome_controller.set_bounds(0, 0, width, chrome_height);
     let chrome_view = chrome_controller.webview()?;
+    stage("chrome controller and view ready");
     let _ = chrome_view.navigate_to_string(&chrome::html(
         private,
         search_engine_name(&normalized_search_engine(&prefs.search_engine)),
@@ -1569,6 +1655,7 @@ fn main() -> windows_webview::Result<()> {
         registrations.push(chrome_view.on_web_message_received(
             move |args: WebMessageReceivedArgs| {
                 let message = args.web_message_as_json();
+                stage(&format!("web message: {message}"));
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) {
                     app.command(&value);
                 }
@@ -1580,6 +1667,8 @@ fn main() -> windows_webview::Result<()> {
     *app_slot.borrow_mut() = Some(app.clone());
 
     app.activate();
+    stage("first tab activated");
+
     app.layout();
     app.push();
 

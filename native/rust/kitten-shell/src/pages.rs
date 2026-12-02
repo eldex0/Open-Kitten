@@ -64,7 +64,7 @@ background:#20242e;color:#dfe3ec;border:1px solid #2f3546;font-size:13px}
 .opt.on{background:#2a2f52;border-color:#6b6bff;color:#fff}
 .tag{font-size:10px;font-weight:700;letter-spacing:.5px;color:#0f1015;background:#8b93ff;border-radius:999px;padding:2px 6px}
 .server{font-size:12px;color:#7f879b;word-break:break-all}
-.row{display:flex;flex-direction:column;gap:8px;padding:12px 0;border-bottom:1px solid #262b38}
+.row{padding:12px 0;border-bottom:1px solid #262b38}
 .row:last-child{border-bottom:0}
 .hint{font-size:12px;color:#7f879b}
 .new{display:flex;gap:8px;margin-top:4px}
@@ -81,6 +81,7 @@ pub fn home_page(
     private_mode: bool,
     search_engine: &str,
     indexed: usize,
+    recent: &[(String, String)],
 ) -> String {
     let provider = search_engine_name(search_engine);
     let local = search_engine == "kitten";
@@ -157,6 +158,11 @@ pub fn home_page(
             ui_text(language, "Téléchargements", "Downloads"),
             ui_text(language, "Cette session", "This session"),
         ),
+        (
+            "kitten://accounts".to_owned(),
+            ui_text(language, "Comptes", "Accounts"),
+            ui_text(language, "Profils locaux", "Local profiles"),
+        ),
     ];
     let mut languages = String::new();
     for candidate in crate::localization::SUPPORTED_LANGUAGES {
@@ -168,6 +174,25 @@ pub fn home_page(
             escape(crate::localization::language_name(candidate)),
         ));
     }
+
+    let mut recents = String::new();
+    for (title, url) in recent.iter().take(6) {
+        recents.push_str(&format!(
+            "<a class='recent' href='{}' title='{}'>{}</a>",
+            escape(url),
+            escape(url),
+            escape(title),
+        ));
+    }
+    let recent_block = if recents.is_empty() || private_mode {
+        String::new()
+    } else {
+        format!(
+            "<div class='recent-wrap'><span class='recent-title'>{}</span><div class='recent-list'>{}</div></div>",
+            escape(&ui_text(language, "Récemment", "Recent")),
+            recents,
+        )
+    };
 
     let mut cards = String::new();
     for (href, title, description) in links {
@@ -218,12 +243,18 @@ border:1px solid #2b3040;color:#eef0f6;font-size:13.5px}
 .tile span{color:#969eb2;font-size:12px}
 .note{width:min(700px,92vw);margin-top:auto;padding-top:34px;color:#7e869a;font-size:12px;text-align:center}
 .note b{color:#aab1ff;font-weight:600}
+.recent-wrap{width:min(700px,92vw);margin-top:18px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.recent-title{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:#6f7789;width:100%}
+.recent{font-size:12px;color:#aab1ff;background:rgba(107,107,255,.1);border:1px solid #2f3546;
+border-radius:999px;padding:4px 11px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.recent:hover{border-color:#6b6bff;text-decoration:none}
 @media(max-width:640px){.grid{grid-template-columns:1fr 1fr}h1{font-size:28px}}
 </style></head><body><main class="page">
 <h1>Open Kitten</h1>
 <p class="sub">%TAGLINE%</p>
 <form action="%ENDPOINT%" method="get"><input name="q" autofocus autocomplete="off" placeholder="%PROMPT%"><button type="submit">%BUTTON%</button></form>
 <div class="grid">%CARDS%</div>
+%RECENT%
 <div class="langs">%LANGUAGES%</div>
 <p class="note">%CARD% · %MODE% · Rust + WebView2</p>
 %FORM%
@@ -234,6 +265,7 @@ border:1px solid #2b3040;color:#eef0f6;font-size:13.5px}
             ("%PROMPT%", escape(&prompt)),
             ("%BUTTON%", escape(&button)),
             ("%CARDS%", cards),
+            ("%RECENT%", recent_block),
             ("%LANGUAGES%", languages),
             ("%CARD%", escape(&private_card)),
             ("%MODE%", escape(&mode)),
@@ -323,13 +355,22 @@ pub fn error_page(language: UiLanguage, message: &str, url: &str) -> String {
     template(
         r#"<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%TITLE%</title><style>%STYLE%</style></head>
 <body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a><h1>%TITLE%</h1>
-<p class="lead">%HINT%</p><section class="card"><h2>%MESSAGE%</h2><p class="server">%URL%</p></section></main></body></html>"#,
+<p class="lead">%HINT%</p><section class="card"><h2>%MESSAGE%</h2><p class="server">%URL%</p>
+<div class="retry"><a class="opt" href="%URL%">%RETRY%</a><a class="opt" href="kitten://home">%HOME%</a></div></section></main></body></html>"#,
         &[
             ("%TITLE%", escape(&title)),
             ("%HINT%", escape(&hint)),
             ("%STYLE%", PAGE_STYLE.to_owned()),
             ("%MESSAGE%", escape(message)),
             ("%URL%", escape(url)),
+            (
+                "%RETRY%",
+                escape(&ui_text(language, "Réessayer", "Try again")),
+            ),
+            (
+                "%HOME%",
+                escape(&ui_text(language, "Retour à l’accueil", "Back to home")),
+            ),
         ],
     )
 }
@@ -347,6 +388,7 @@ pub fn settings_page(
     password_autosave: bool,
     account: &str,
     default_zoom: f64,
+    profile_dir: &str,
 ) -> String {
     use crate::localization::{language_code, language_name, SUPPORTED_LANGUAGES};
 
@@ -366,7 +408,7 @@ pub fn settings_page(
     for engine in ["kitten", "brave", "qwant", "duckduckgo"] {
         let active = engine == search_engine;
         let tag = if engine == "kitten" {
-            " <span class='tag'>PROJET</span>"
+            " <span class='tag'>LOCAL</span>"
         } else {
             ""
         };
@@ -423,6 +465,32 @@ pub fn settings_page(
 
     let engine_endpoint = escape(search_endpoint(search_engine));
 
+    let shortcuts: [(&str, &str, &str); 15] = [
+        ("Ctrl+T", "Nouvel onglet", "New tab"),
+        ("Ctrl+W", "Fermer l’onglet", "Close tab"),
+        ("Ctrl+Maj+T", "Rouvrir l’onglet fermé", "Reopen closed tab"),
+        ("Ctrl+Tab", "Onglet suivant", "Next tab"),
+        ("Ctrl+1…9", "Aller à l’onglet", "Go to tab"),
+        ("Ctrl+L", "Barre d’adresse", "Address bar"),
+        ("Ctrl+F", "Rechercher dans la page", "Find in page"),
+        ("Ctrl+D", "Ajouter aux favoris", "Bookmark page"),
+        ("Ctrl+H", "Historique", "History"),
+        ("Ctrl+J", "Téléchargements", "Downloads"),
+        ("Ctrl+E", "Mode lecture isolée", "Isolated reading"),
+        ("Ctrl+Maj+B", "Barre de favoris", "Bookmarks bar"),
+        ("Ctrl+,", "Paramètres", "Settings"),
+        ("F5", "Actualiser", "Reload"),
+        ("F12", "Outils de développement", "Developer tools"),
+    ];
+    let mut key_rows = String::new();
+    for (keys, french, english) in shortcuts {
+        key_rows.push_str(&format!(
+            "<div class='key'><kbd>{}</kbd><span>{}</span></div>",
+            escape(keys),
+            escape(&ui_text(language, french, english)),
+        ));
+    }
+
     let mut zooms = String::new();
     for choice in ZOOM_CHOICES {
         let percent = (choice * 100.0).round() as i64;
@@ -445,14 +513,21 @@ pub fn settings_page(
     template(
         r#"<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%TITLE%</title><style>%STYLE%
 .two{display:flex;flex-wrap:wrap;gap:10px}
+.keys{display:grid;grid-template-columns:1fr 1fr;gap:7px 22px;font-size:13px}
+.key{display:flex;align-items:center;gap:10px;color:#aeb5c6}
+.key kbd{min-width:78px;text-align:center;background:#12141b;border:1px solid #2f3546;border-bottom-width:2px;border-radius:6px;padding:2px 7px;font-family:inherit;font-size:11.5px;color:#dfe3ec}
+@media(max-width:620px){.keys{grid-template-columns:1fr}}
 </style></head><body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a><h1>%TITLE%</h1>
 <p class="lead">%LEAD%</p>
 <section class="card"><h2>%ENGINES%</h2><div class="two">%ENGINE_LIST%</div><p class="server">%ENDPOINT%</p></section>
 <section class="card"><h2>%LANGUAGE%</h2><div class="two">%LANG_LIST%</div></section>
 <section class="card"><h2>%ZOOM%</h2><div class="two">%ZOOM_LIST%</div></section>
 <section class="card"><h2>%ACCOUNTS%</h2><p>%ACCOUNT_TEXT%</p><div class="two"><a class="opt" href="kitten://accounts">%MANAGE_ACCOUNTS%</a></div></section>
-<section class="card"><h2>%OPTIONS%</h2><div>%TOGGLES%</div></section>
-<section class="card"><h2>%TOOLS%</h2><div class="two"><a class="opt" href="kitten://action/private">%PRIVATE%</a><a class="opt" href="kitten://downloads">%DOWNLOADS%</a><a class="opt" href="kitten://import">%IMPORT%</a><a class="opt" href="kitten://action/clearhistory">%CLEAR%</a></div></section>
+        <section class="card"><h2>%OPTIONS%</h2><div>%TOGGLES%</div></section>
+<section class="card"><h2>%SHORTCUTS%</h2><div class="keys">%KEY_LIST%</div></section>
+<section class="card"><h2>%TOOLS%</h2><div class="two"><a class="opt" href="kitten://action/private">%PRIVATE%</a><a class="opt" href="kitten://downloads">%DOWNLOADS%</a><a class="opt" href="kitten://import">%IMPORT%</a><a class="opt" href="kitten://permissions">%PERMISSIONS%</a><a class="opt" href="kitten://action/clearhistory">%CLEAR%</a></div></section>
+        <section class="card"><h2>%DATA%</h2><p class="server">%PROFILE_DIR%</p>
+<div class="two"><a class="opt" href="kitten://action/opendata">%OPEN_DATA%</a><a class="opt" href="kitten://action/resetprefs">%RESET_PREFS%</a></div></section>
 <section class="card"><h2>%PRIVACY%</h2><p>%PRIVACY_TEXT%</p></section>
 </main></body></html>"#,
         &[
@@ -505,6 +580,11 @@ pub fn settings_page(
             ),
             ("%TOGGLES%", toggles),
             (
+                "%SHORTCUTS%",
+                escape(&ui_text(language, "Raccourcis clavier", "Keyboard shortcuts")),
+            ),
+            ("%KEY_LIST%", key_rows),
+            (
                 "%TOOLS%",
                 escape(&ui_text(language, "Actions", "Actions")),
             ),
@@ -534,6 +614,35 @@ pub fn settings_page(
                     language,
                     "Effacer l’historique",
                     "Clear history"
+                )),
+            ),
+            (
+                "%PERMISSIONS%",
+                escape(&ui_text(
+                    language,
+                    "Permissions des sites",
+                    "Site permissions"
+                )),
+            ),
+            (
+                "%DATA%",
+                escape(&ui_text(language, "Données du profil", "Profile data")),
+            ),
+            ("%PROFILE_DIR%", escape(profile_dir)),
+            (
+                "%OPEN_DATA%",
+                escape(&ui_text(
+                    language,
+                    "Ouvrir le dossier",
+                    "Open the folder"
+                )),
+            ),
+            (
+                "%RESET_PREFS%",
+                escape(&ui_text(
+                    language,
+                    "Réinitialiser les réglages",
+                    "Reset settings"
                 )),
             ),
             (
@@ -657,13 +766,25 @@ window.chrome.webview.postMessage({{cmd:'account',action:'create',name:i.value}}
 pub fn bookmarks_page(language: UiLanguage, bookmarks: &[String]) -> String {
     let title = ui_text(language, "Favoris", "Bookmarks");
     let mut rows = String::new();
-    for bookmark in bookmarks {
+    for (index, bookmark) in bookmarks.iter().enumerate() {
         rows.push_str(&format!(
-            "<div class='row'><a class='title' href='{}'>{}</a></div>",
+            "<div class='row'><a class='title' href='{}'>{}</a>\
+             <a class='del' href='kitten://bookmark/remove/{}' title='{}'>✕</a></div>",
             escape(bookmark),
             escape(bookmark),
+            index,
+            escape(&ui_text(
+                language,
+                "Retirer ce favori",
+                "Remove this bookmark"
+            )),
         ));
     }
+    let count = if bookmarks.len() == 1 {
+        ui_text(language, "1 favori", "1 bookmark")
+    } else {
+        ui_text(language, "%1 favoris", "%1 bookmarks").replace("%1", &bookmarks.len().to_string())
+    };
     if rows.is_empty() {
         rows = format!(
             "<p class='empty'>{}</p>",
@@ -674,14 +795,26 @@ pub fn bookmarks_page(language: UiLanguage, bookmarks: &[String]) -> String {
             ))
         );
     }
+    rows.push_str(&format!(
+        "<p class='import-link'><a href='kitten://import'>{}</a></p>",
+        escape(&ui_text(
+            language,
+            "Importer des favoris depuis un fichier…",
+            "Import bookmarks from a file…"
+        )),
+    ));
     template(
         r#"<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%TITLE%</title><style>%STYLE%
-.row{border-bottom:1px solid #242936;padding:11px 0}.title{font-size:13.5px;word-break:break-all}
-.empty{color:#8d95a9}</style></head><body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a><h1>%TITLE%</h1>%ROWS%</main></body></html>"#,
+.row{display:flex;align-items:center;gap:10px;border-bottom:1px solid #242936;padding:11px 0}
+.title{font-size:13.5px;word-break:break-all;flex:1}.del{color:#7f879b;font-size:12px;padding:2px 7px;border-radius:6px;flex:none}
+.del:hover{background:#2a1d22;color:#ff8a75;text-decoration:none}.count{color:#8d95a9;font-size:12px;margin:8px 0 0}
+.import-link{margin:18px 0 0;font-size:12.5px}
+.empty{color:#8d95a9}</style></head><body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a><h1>%TITLE%</h1><p class="count">%COUNT%</p>%ROWS%</main></body></html>"#,
         &[
             ("%TITLE%", escape(&title)),
             ("%STYLE%", PAGE_STYLE.to_owned()),
             ("%ROWS%", rows),
+            ("%COUNT%", escape(&count)),
         ],
     )
 }
@@ -689,14 +822,34 @@ pub fn bookmarks_page(language: UiLanguage, bookmarks: &[String]) -> String {
 /// Builds the history page (`kitten://history`).
 pub fn history_page(language: UiLanguage, entries: &[crate::history::HistoryEntry]) -> String {
     let mut rows = String::new();
-    for entry in entries.iter().rev() {
+    let mut current_day = String::new();
+    for (position, entry) in entries.iter().enumerate().rev() {
+        let raw_day = crate::history::format_day(&entry.visited);
+        if !raw_day.is_empty() && raw_day != current_day {
+            rows.push_str(&format!("<div class='dayhead'>{}</div>", escape(&raw_day)));
+            current_day = raw_day.clone();
+        }
         rows.push_str(&format!(
-            "<div class='row'><div class='title'>{}</div><a class='url' href='{}'>{}</a></div>",
+            "<div class='row'><div class='text'><div class='title'>{}</div>\
+             <a class='url' href='{}'>{}</a></div>\
+             <a class='del' href='kitten://history/delete/{}' title='{}'>✕</a></div>",
             escape(&entry.title),
             escape(&entry.url),
             escape(&entry.url),
+            position,
+            escape(&ui_text(
+                language,
+                "Supprimer cette visite",
+                "Delete this visit"
+            )),
         ));
     }
+    let count = if entries.len() == 1 {
+        ui_text(language, "1 page visitée", "1 visited page")
+    } else {
+        ui_text(language, "%1 pages visitées", "%1 visited pages")
+            .replace("%1", &entries.len().to_string())
+    };
     if rows.is_empty() {
         rows = format!(
             "<p class='empty'>{}</p>",
@@ -706,11 +859,15 @@ pub fn history_page(language: UiLanguage, entries: &[crate::history::HistoryEntr
     template(
         r#"<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%TITLE%</title><style>%STYLE%
 input{width:100%;padding:10px 14px;border-radius:10px;border:1px solid #2f3546;background:#191c24;color:#eef0f6;font-size:13.5px;margin:14px 0}
-input::placeholder{color:#6f7789}.row{border-bottom:1px solid #242936;padding:11px 0}
-.title{font-weight:600;font-size:13.5px}.url{display:block;color:#8d95a9;font-size:12.5px;word-break:break-all}
-.empty{color:#8d95a9}
+input::placeholder{color:#6f7789}.row{display:flex;align-items:center;gap:10px;border-bottom:1px solid #242936;padding:11px 0}
+.text{flex:1;min-width:0}.title{font-weight:600;font-size:13.5px}.url{display:block;color:#8d95a9;font-size:12.5px;word-break:break-all}
+.del{color:#7f879b;font-size:12px;padding:2px 7px;border-radius:6px;flex:none}
+.del:hover{background:#2a1d22;color:#ff8a75;text-decoration:none}
+.count{color:#8d95a9;font-size:12px;margin:0 0 6px}.empty{color:#8d95a9}
+.dayhead{margin-top:18px;padding-bottom:4px;color:#8f97ab;font-size:11px;letter-spacing:.6px;text-transform:uppercase}
 </style></head><body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a><h1>%TITLE%</h1>
 <input id="q" type="text" placeholder="%PLACEHOLDER%" oninput="var v=this.value.toLowerCase();document.querySelectorAll('.row').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(v)>-1?'':'none'})">
+<p class="count">%COUNT% · <a href="kitten://history/clear">%CLEAR%</a></p>
 %ROWS%</main></body></html>"#,
         &[
             (
@@ -725,6 +882,131 @@ input::placeholder{color:#6f7789}.row{border-bottom:1px solid #242936;padding:11
                     "Rechercher dans l’historique",
                     "Search history",
                 )),
+            ),
+            ("%COUNT%", escape(&count)),
+            (
+                "%CLEAR%",
+                escape(&ui_text(language, "Tout effacer", "Clear all")),
+            ),
+            ("%ROWS%", rows),
+        ],
+    )
+}
+
+/// Builds the site-permissions page (`kitten://permissions`): every remembered
+/// answer with a revoke link, so the memory stays visible and reversible.
+pub fn permissions_page(
+    language: UiLanguage,
+    permissions: &crate::permissions::Permissions,
+) -> String {
+    let mut rows = String::new();
+    for (index, entry) in permissions.entries.iter().enumerate() {
+        let decision = if entry.allowed {
+            format!(
+                "<span class='tag'>{}</span>",
+                escape(&ui_text(language, "Autorisé", "Allowed"))
+            )
+        } else {
+            format!(
+                "<span class='tag denied'>{}</span>",
+                escape(&ui_text(language, "Refusé", "Denied"))
+            )
+        };
+        rows.push_str(&format!(
+            "<div class='row'><div class='text'><div class='title'>{origin}</div>\
+             <div class='url'>{permission}</div></div>{decision}\
+             <a class='del' href='kitten://permissions/revoke/{index}' title='{revoke}'>✕</a></div>",
+            origin = escape(&entry.origin),
+            permission = escape(&entry.permission),
+            decision = decision,
+            revoke = escape(&ui_text(language, "Oublier ce choix", "Forget this choice")),
+        ));
+    }
+    if rows.is_empty() {
+        rows = format!(
+            "<p class='empty'>{}</p>",
+            escape(&ui_text(
+                language,
+                "Aucune permission mémorisée : chaque demande affiche encore une boîte de dialogue.",
+                "No remembered permission: every request still shows a dialog."
+            ))
+        );
+    }
+    let note = ui_text(
+        language,
+        "Les choix sont enregistrés dans le profil local. Révoquer une ligne force la prochaine demande à poser la question à nouveau.",
+        "Choices are stored in the local profile. Revoking a row makes the next request ask again.",
+    );
+    template(
+        r#"<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%TITLE%</title><style>%STYLE%
+.row{display:flex;align-items:center;gap:10px;border-bottom:1px solid #242936;padding:11px 0}
+.text{flex:1;min-width:0}.title{font-size:13.5px;font-weight:600}.url{color:#8d95a9;font-size:12px}
+.tag.denied{background:#5a2a2a;color:#ffd9cf}.del{color:#7f879b;font-size:12px;padding:2px 7px;border-radius:6px;flex:none}
+.del:hover{background:#2a1d22;color:#ff8a75;text-decoration:none}.empty{color:#8d95a9}
+.note{margin-top:20px;color:#7d8494;font-size:12px}
+</style></head><body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a><h1>%TITLE%</h1>
+%ROWS%<p class="note">%NOTE%</p></main></body></html>"#,
+        &[
+            (
+                "%TITLE%",
+                escape(&ui_text(
+                    language,
+                    "Permissions des sites",
+                    "Site permissions",
+                )),
+            ),
+            ("%STYLE%", PAGE_STYLE.to_owned()),
+            ("%ROWS%", rows),
+            ("%NOTE%", escape(&note)),
+        ],
+    )
+}
+
+/// Builds the tab search page (`kitten://tabs`): every open tab, filterable,
+/// with a link that switches to the existing tab instead of reloading it.
+pub fn tabs_page(language: UiLanguage, tabs: &[(String, String, bool)]) -> String {
+    let mut rows = String::new();
+    for (index, (title, url, active)) in tabs.iter().enumerate() {
+        rows.push_str(&format!(
+            "<div class='row'><div class='text'><a class='title' href='kitten://tab/switch/{index}'>{title}</a>\
+             {badge}<div class='url'>{url}</div></div></div>",
+            title = escape(title),
+            url = escape(url),
+            badge = if *active {
+                format!(
+                    "<span class='tag'>{}</span>",
+                    escape(&ui_text(language, "Actif", "Active"))
+                )
+            } else {
+                String::new()
+            },
+        ));
+    }
+    if rows.is_empty() {
+        rows = format!(
+            "<p class='empty'>{}</p>",
+            escape(&ui_text(language, "Aucun onglet ouvert", "No open tabs"))
+        );
+    }
+    template(
+        r#"<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%TITLE%</title><style>%STYLE%
+input{width:100%;padding:10px 14px;border-radius:10px;border:1px solid #2f3546;background:#191c24;color:#eef0f6;font-size:13.5px;margin:14px 0}
+input::placeholder{color:#6f7789}.row{display:flex;align-items:center;gap:10px;border-bottom:1px solid #242936;padding:11px 0}
+.text{flex:1;min-width:0}
+.title{font-size:13.5px;font-weight:600}.url{color:#8d95a9;font-size:12px;word-break:break-all;margin-top:2px}
+.empty{color:#8d95a9}.tag{margin-left:8px}
+</style></head><body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a><h1>%TITLE%</h1>
+<input id="q" type="text" placeholder="%PLACEHOLDER%" autofocus oninput="var v=this.value.toLowerCase();document.querySelectorAll('.row').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(v)>-1?'':'none'})">
+%ROWS%</main></body></html>"#,
+        &[
+            (
+                "%TITLE%",
+                escape(&ui_text(language, "Onglets ouverts", "Open tabs")),
+            ),
+            ("%STYLE%", PAGE_STYLE.to_owned()),
+            (
+                "%PLACEHOLDER%",
+                escape(&ui_text(language, "Rechercher un onglet", "Search tabs")),
             ),
             ("%ROWS%", rows),
         ],
@@ -830,6 +1112,11 @@ pub fn search_page(
             suggestions,
         );
     }
+    let page_title = if query.trim().is_empty() {
+        "Kitten Search".to_owned()
+    } else {
+        format!("{} — Kitten Search", query.trim())
+    };
     let stats = format!(
         "{} · {} · {}",
         ui_text(language, "moteur local", "local engine"),
@@ -841,7 +1128,7 @@ pub fn search_page(
     );
     template(
         r#"<!doctype html><html lang="fr"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Kitten Search</title><style>%STYLE%
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>%PAGE_TITLE%</title><style>%STYLE%
 form.q{display:flex;gap:8px;margin:16px 0 6px}
 form.q input{flex:1;padding:11px 14px;border-radius:10px;border:1px solid #2f3546;background:#15171d;color:#eef0f6;font-size:14px;outline:0}
 form.q input:focus{border-color:#6b6bff}
@@ -871,6 +1158,7 @@ mark{background:#3b3f7a;color:#fff;border-radius:3px;padding:0 2px}
                 escape(&ui_text(language, "Rechercher", "Search")),
             ),
             ("%STATS%", escape(&stats)),
+            ("%PAGE_TITLE%", escape(&page_title)),
             ("%BODY%", body),
             ("%QUERY%", escape(query)),
             ("%FORM%", SEARCH_FORM_SCRIPT.to_owned()),
@@ -984,8 +1272,95 @@ mod tests {
     }
 
     #[test]
+    fn history_page_offers_deletion_and_clearing() {
+        let entries = vec![crate::history::HistoryEntry {
+            url: "https://a.example/".to_owned(),
+            title: "A".to_owned(),
+            visited: "1".to_owned(),
+        }];
+        let page = history_page(UiLanguage::French, &entries);
+        assert!(
+            page.contains("kitten://history/delete/0"),
+            "per-row deletion"
+        );
+        assert!(page.contains("kitten://history/clear"), "clear-all link");
+        assert!(page.contains("1 page visitée"), "singular count");
+        assert!(history_page(UiLanguage::French, &[]).contains("Aucun historique"));
+    }
+
+    #[test]
+    fn bookmarks_page_offers_removal_and_a_count() {
+        let page = bookmarks_page(UiLanguage::French, &["https://a.example/".to_owned()]);
+        assert!(
+            page.contains("kitten://bookmark/remove/0"),
+            "per-row removal"
+        );
+        assert!(page.contains("1 favori"), "singular count");
+    }
+
+    #[test]
+    fn home_page_lists_recent_pages_but_not_in_a_private_window() {
+        let recent = vec![("Exemple".to_owned(), "https://example.org/".to_owned())];
+        let page = home_page(UiLanguage::French, false, "kitten", 10, &recent);
+        assert!(page.contains("Récemment"));
+        assert!(page.contains("https://example.org/"));
+        assert!(!home_page(UiLanguage::French, true, "kitten", 10, &recent).contains("Récemment"));
+    }
+
+    #[test]
+    fn permissions_page_lists_every_decision_and_a_revoke_link() {
+        let mut permissions = crate::permissions::Permissions::default();
+        permissions.remember("meet.example", "la caméra", true);
+        permissions.remember("maps.example", "votre position", false);
+        let page = permissions_page(UiLanguage::French, &permissions);
+        assert!(page.contains("meet.example"));
+        assert!(page.contains("kitten://permissions/revoke/0"));
+        assert!(page.contains("Autorisé"));
+        assert!(page.contains("Refusé"));
+        assert!(permissions_page(UiLanguage::French, &Default::default())
+            .contains("Aucune permission mémorisée"));
+    }
+
+    #[test]
+    fn tabs_page_lists_open_tabs_with_a_filter() {
+        let tabs = vec![
+            ("Accueil".to_owned(), "kitten://home".to_owned(), true),
+            (
+                "Exemple".to_owned(),
+                "https://example.org/".to_owned(),
+                false,
+            ),
+        ];
+        let page = tabs_page(UiLanguage::French, &tabs);
+        assert!(page.contains("kitten://tab/switch/1"));
+        assert!(page.contains("Exemple"));
+        assert!(page.contains("Accueil"));
+        assert!(page.contains("Rechercher un onglet"));
+        assert!(tabs_page(UiLanguage::French, &[]).contains("Aucun onglet"));
+    }
+
+    #[test]
+    fn settings_page_lists_keyboard_shortcuts() {
+        let page = settings_page(
+            UiLanguage::French,
+            "kitten",
+            false,
+            true,
+            true,
+            true,
+            true,
+            "Principal",
+            1.0,
+            "C:\\Users\\me\\AppData\\Local\\Open Kitten\\Default",
+        );
+        assert!(page.contains("Raccourcis clavier"));
+        assert!(page.contains("Ctrl+Maj+T"), "reopen shortcut documented");
+        assert!(page.contains("Ctrl+,"), "settings shortcut documented");
+    }
+
+    #[test]
     fn home_page_puts_the_local_engine_first() {
-        let page = home_page(UiLanguage::French, false, "kitten", 62);
+        let page = home_page(UiLanguage::French, false, "kitten", 62, &[]);
         assert!(page.contains("Rechercher avec Kitten Search"));
         assert!(page.contains("kitten://search"));
         assert!(page.contains("62 sites indexés"));
@@ -999,7 +1374,7 @@ mod tests {
 
     #[test]
     fn home_page_follows_the_engine_choice() {
-        let page = home_page(UiLanguage::English, true, "qwant", 0);
+        let page = home_page(UiLanguage::English, true, "qwant", 0, &[]);
         assert!(page.contains("Search with Qwant"));
         assert!(page.contains("https://www.qwant.com/"));
         assert!(page.contains("Private window"));
@@ -1070,6 +1445,7 @@ mod tests {
             true,
             "Principal",
             1.0,
+            "C:\\Users\\me\\AppData\\Local\\Open Kitten\\Default",
         );
         for token in [
             "kitten://lang/fr",
@@ -1115,7 +1491,7 @@ mod tests {
 
     #[test]
     fn the_home_page_offers_every_language() {
-        let page = home_page(UiLanguage::French, false, "kitten", 10);
+        let page = home_page(UiLanguage::French, false, "kitten", 10, &[]);
         for token in ["kitten://lang/fr", "kitten://lang/en", "kitten://lang/ja"] {
             assert!(page.contains(token), "missing {token}");
         }

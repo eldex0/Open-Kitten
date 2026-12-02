@@ -28,10 +28,16 @@ pub struct Session {
 impl Session {
     /// Builds a session from the given tabs and active index.
     pub fn from_tabs(tabs: &[SessionTab], active: usize) -> Session {
+        // An empty URL cannot be restored, so it is dropped before the parallel
+        // lists are built (otherwise they would diverge from each other).
+        let kept: Vec<&SessionTab> = tabs
+            .iter()
+            .filter(|tab| !tab.url.trim().is_empty())
+            .collect();
         Session {
-            urls: tabs.iter().map(|tab| tab.url.clone()).collect(),
-            pinned: tabs.iter().map(|tab| tab.pinned).collect(),
-            groups: tabs.iter().map(|tab| tab.group.clone()).collect(),
+            urls: kept.iter().map(|tab| tab.url.clone()).collect(),
+            pinned: kept.iter().map(|tab| tab.pinned).collect(),
+            groups: kept.iter().map(|tab| tab.group.clone()).collect(),
             active: active as i32,
         }
     }
@@ -82,6 +88,23 @@ mod tests {
         let json = serde_json::to_string(&session).unwrap();
         let decoded: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, session);
+    }
+
+    #[test]
+    fn blank_urls_are_left_out_of_a_saved_session() {
+        let session = Session::from_tabs(
+            &[
+                tab("https://a.example/", true, ""),
+                tab("   ", false, ""),
+                tab("https://b.example/", false, ""),
+            ],
+            0,
+        );
+        assert_eq!(
+            session.urls,
+            vec!["https://a.example/", "https://b.example/"]
+        );
+        assert_eq!(session.pinned, vec![true, false]);
     }
 
     #[test]

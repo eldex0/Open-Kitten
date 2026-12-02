@@ -25,6 +25,9 @@ open-kitten-self-test-*/
 # kitten-search-rs/.
 kitten-search/
 
+# Local UI review screenshots and ad-hoc capture tooling output
+ui-review/
+
 # Local logs and editor state
 *.log
 .vscode/

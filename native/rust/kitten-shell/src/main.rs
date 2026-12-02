@@ -12,17 +12,18 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kitten_shell::{
-    accounts_page, bookmarks_page, chrome, downloads, error_page, evaluate_navigation,
+    accounts_page, bookmarks_page, chrome, clean_url, downloads, error_page, evaluate_navigation,
     evaluate_resource, extract_urls, history_page, home_page, human_size, import_bookmarks,
-    language_code, language_from_code, local_search::Index, normalized_search_engine,
-    normalized_zoom, privacy_page, resolve_input, search_engine_name, search_page, search_url,
-    selfcheck, settings_page, ui_text, Accounts, DownloadRow, History, NavigationDecision, Session,
-    SessionTab, Store, UiLanguage,
+    language_code, language_from_code, local_search::Index, merge_bookmarks,
+    normalized_search_engine, normalized_zoom, permissions_page, privacy_page, resolve_input,
+    search_engine_name, search_page, search_url, selfcheck, settings_page, tabs_page, ui_text,
+    Accounts, DownloadRow, History, NavigationDecision, Permissions, Preferences, SavedDownload,
+    Session, SessionTab, Store, UiLanguage,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, MoveWindow, ShowWindow, SW_HIDE, SW_SHOW,
 };
@@ -56,6 +57,25 @@ struct TabView {
     loaded: bool,
     _registrations: Vec<EventRegistration>,
 }
+
+/// A tab the user closed, kept so Ctrl+Shift+T can bring it back.
+#[derive(Clone)]
+struct ClosedTab {
+    url: String,
+    title: String,
+    pinned: bool,
+    position: usize,
+}
+
+/// How many closed tabs are remembered for reopening.
+const MAX_CLOSED_TABS: usize = 25;
+
+/// A hard cap on open tabs: a page calling `window.open` in a loop must not
+/// exhaust the renderer processes.
+const MAX_TABS: usize = 50;
+
+/// Longest page title kept in the tab strip.
+const MAX_TAB_TITLE: usize = 200;
 
 /// One download started in this session.
 #[derive(Clone)]
@@ -95,7 +115,14 @@ struct App {
     history: Rc<RefCell<History>>,
     bookmarks: Rc<RefCell<Vec<String>>>,
     downloads: Rc<RefCell<Vec<DownloadItem>>>,
+    saved_downloads: Rc<RefCell<Vec<SavedDownload>>>,
+    closed: Rc<RefCell<Vec<ClosedTab>>>,
+    permissions: Rc<RefCell<Permissions>>,
     index: Rc<RefCell<Index>>,
+    /// Timestamp of the last index write, so browsing cannot rewrite a large
+    /// JSON file on every page load.
+    last_index_save: Rc<Cell<Option<Instant>>>,
+
     /// Local accounts, and the data root that holds their profile folders.
     accounts: Rc<RefCell<Accounts>>,
     root: Rc<PathBuf>,
@@ -217,6 +244,74 @@ fn ctrl_down() -> bool {
     unsafe { GetAsyncKeyState(VK_CONTROL as i32) < 0 }
 }
 
+/// `true` when Shift is physically down, for Ctrl+Shift shortcuts.
+fn shift_down() -> bool {
+    unsafe { GetAsyncKeyState(VK_SHIFT as i32) < 0 }
+}
+
+/// Opens a downloaded file with the system's default handler.
+fn open_path(path: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let file: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    result as isize > 32
+}
+
+/// Puts `text` on the Windows clipboard (CF_UNICODETEXT).
+fn copy_text(hwnd: Hwnd, text: &str) -> bool {
+    const CF_UNICODETEXT: u32 = 13;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if handle.is_null() {
+            let _ = CloseClipboard();
+            return false;
+        }
+        let pointer = GlobalLock(handle) as *mut u16;
+        if pointer.is_null() {
+            let _ = CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), pointer, wide.len());
+        let _ = GlobalUnlock(handle);
+        if SetClipboardData(CF_UNICODETEXT, handle).is_null() {
+            let _ = CloseClipboard();
+            return false;
+        }
+        let _ = CloseClipboard();
+    }
+    true
+}
+
+/// Shows a downloaded file in Explorer with the file selected.
+fn reveal_path(path: &str) {
+    let _ = std::process::Command::new("explorer.exe")
+        .arg(format!("/select,{path}"))
+        .spawn();
+}
+
 /// JavaScript that returns the page title and visible text for indexing.
 const EXTRACT_PAGE_SCRIPT: &str = "try{JSON.stringify({title:document.title||'',text:(document.body&&document.body.innerText||'').slice(0,20000)})}catch(e){'null'}";
 
@@ -258,20 +353,30 @@ fn local_search_query(page: &str) -> Option<String> {
     Some(String::new())
 }
 
-/// Short label for a tab before the page reports its title.
-fn display_title(url: &str) -> String {
+/// File name shown for a download path.
+fn download_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_owned())
+}
+
+/// Short, localized label for a tab before the page reports its title.
+fn display_title(url: &str, language: UiLanguage) -> String {
     let lower = url.to_ascii_lowercase();
-    for (prefix, label) in [
-        ("kitten://home", "Nouvel onglet"),
-        ("kitten://privacy", "Bouclier"),
-        ("kitten://settings", "Paramètres"),
-        ("kitten://history", "Historique"),
-        ("kitten://downloads", "Téléchargements"),
-        ("kitten://bookmarks", "Favoris"),
-        ("kitten://accounts", "Comptes"),
+    for (prefix, french, english) in [
+        ("kitten://home", "Nouvel onglet", "New tab"),
+        ("kitten://privacy", "Bouclier", "Shields"),
+        ("kitten://settings", "Paramètres", "Settings"),
+        ("kitten://history", "Historique", "History"),
+        ("kitten://downloads", "Téléchargements", "Downloads"),
+        ("kitten://bookmarks", "Favoris", "Bookmarks"),
+        ("kitten://accounts", "Comptes", "Accounts"),
+        ("kitten://index", "Index local", "Local index"),
+        ("kitten://search", "Recherche", "Search"),
     ] {
         if lower.starts_with(prefix) {
-            return label.to_owned();
+            return ui_text(language, french, english);
         }
     }
     if let Ok(parsed) = url::Url::parse(url) {
@@ -280,22 +385,26 @@ fn display_title(url: &str) -> String {
         }
     }
     if url.trim().is_empty() {
-        "Nouvel onglet".to_owned()
+        ui_text(language, "Nouvel onglet", "New tab")
     } else {
         url.chars().take(30).collect()
     }
 }
 
 /// Native Yes/No dialog for a site permission.
-fn prompt_permission(hwnd: Hwnd, site: &str, permission: &str) -> bool {
+fn prompt_permission(hwnd: Hwnd, site: &str, permission: &str, language: UiLanguage) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO,
     };
-    let message: Vec<u16> = format!("{site} souhaite utiliser {permission}. Autoriser ?")
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let caption: Vec<u16> = "Permission du site"
+    let text = ui_text(
+        language,
+        "%1 souhaite utiliser %2. Autoriser ?",
+        "%1 wants to use %2. Allow?",
+    )
+    .replace("%1", site)
+    .replace("%2", permission);
+    let message: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let caption: Vec<u16> = ui_text(language, "Permission du site", "Site permission")
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -331,17 +440,21 @@ fn confirm(hwnd: Hwnd, question: &str) -> bool {
     answer == IDYES
 }
 
-fn permission_label(kind: PermissionKind) -> &'static str {
-    match kind {
-        PermissionKind::Microphone => "le microphone",
-        PermissionKind::Camera => "la caméra",
-        PermissionKind::Geolocation => "votre position",
-        PermissionKind::Notifications => "les notifications",
-        PermissionKind::ClipboardRead => "le presse-papiers",
-        PermissionKind::MultipleAutomaticDownloads => "plusieurs téléchargements automatiques",
-        PermissionKind::FileReadWrite => "vos fichiers",
-        _ => "une permission sensible",
-    }
+fn permission_label(kind: PermissionKind, language: UiLanguage) -> String {
+    let (french, english) = match kind {
+        PermissionKind::Microphone => ("le microphone", "the microphone"),
+        PermissionKind::Camera => ("la caméra", "the camera"),
+        PermissionKind::Geolocation => ("votre position", "your location"),
+        PermissionKind::Notifications => ("les notifications", "notifications"),
+        PermissionKind::ClipboardRead => ("le presse-papiers", "the clipboard"),
+        PermissionKind::MultipleAutomaticDownloads => (
+            "plusieurs téléchargements automatiques",
+            "multiple automatic downloads",
+        ),
+        PermissionKind::FileReadWrite => ("vos fichiers", "your files"),
+        _ => ("une permission sensible", "a sensitive permission"),
+    };
+    ui_text(language, french, english)
 }
 
 /// Real client area of a window, measured instead of assumed.
@@ -352,6 +465,36 @@ fn client_size(hwnd: Hwnd) -> (i32, i32) {
         let _ = GetClientRect(hwnd, &mut rect);
     }
     (rect.right - rect.left, rect.bottom - rect.top)
+}
+
+/// Desktop area available for a normal window, excluding the taskbar.
+fn work_area() -> (i32, i32) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SystemParametersInfoW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
+    };
+    let mut rect: RECT = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            &mut rect as *mut RECT as *mut core::ffi::c_void,
+            0,
+        )
+    };
+    if ok != 0 && rect.right > rect.left && rect.bottom > rect.top {
+        (rect.right - rect.left, rect.bottom - rect.top)
+    } else {
+        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+    }
+}
+
+/// Fits the default window inside the desktop: the toolbar lives at the right
+/// edge, so a window wider than the screen hides the menu and the zoom pill.
+fn fitted_window_size(work_width: i32, work_height: i32) -> (i32, i32) {
+    let width = work_width.saturating_sub(80).clamp(720, 1200);
+    let height = work_height.saturating_sub(120).clamp(480, 800);
+    (width, height)
 }
 
 /// Registers the child-window class used by the chrome strip and every tab.
@@ -457,18 +600,23 @@ impl App {
     }
 
     fn set_tab_title(&self, id: usize, title: &str) {
+        let title: String = title.chars().take(MAX_TAB_TITLE).collect();
         {
             let mut tabs = self.tabs.borrow_mut();
             if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
-                tab.title = title.to_owned();
+                tab.title = title.clone();
             }
         }
         if id == self.active_tab_id() {
-            *self.title.borrow_mut() = title.to_owned();
+            *self.title.borrow_mut() = title.clone();
         }
-        // A meaningful title makes the page findable in the local engine.
+        // A meaningful title makes the page findable in the local engine and
+        // lets a history entry replace the placeholder it was recorded with.
         if let Some(url) = self.tab(id).map(|tab| tab.url) {
-            self.index_title(&url, title);
+            self.index_title(&url, &title);
+            if !self.private && self.history.borrow_mut().retitle(&url, &title) {
+                self.persist_history();
+            }
         }
         // Background tabs still show their title in the strip.
         self.push();
@@ -489,18 +637,29 @@ impl App {
     fn state(&self) -> String {
         let url = self.url.borrow().clone();
         let bookmarks = self.bookmarks.borrow().clone();
+        let mut suggestions: Vec<String> = bookmarks.clone();
+        for entry in self.history.borrow().entries.iter().take(120) {
+            if suggestions.len() >= 60 {
+                break;
+            }
+            if !entry.url.starts_with("http") || suggestions.iter().any(|known| known == &entry.url)
+            {
+                continue;
+            }
+            suggestions.push(entry.url.clone());
+        }
         let engine = search_engine_name(&self.engine.borrow()).to_owned();
-        let account = self.accounts.borrow().active_account().name.clone();
         let active_id = self.active_tab_id();
         let views: Vec<chrome::TabView> = {
             let tabs = self.tabs.borrow();
             tabs.iter()
                 .map(|tab| chrome::TabView {
                     title: if tab.title.is_empty() {
-                        display_title(&tab.url)
+                        display_title(&tab.url, self.language.get())
                     } else {
                         tab.title.clone()
                     },
+                    url: tab.url.clone(),
                     pinned: tab.pinned,
                     active: tab.id == active_id,
                 })
@@ -524,7 +683,8 @@ impl App {
             engine: &engine,
             private: self.private,
             downloads: self.downloads.borrow().len(),
-            account: &account,
+            suggestions: &suggestions,
+            zoom: self.zoom.get(),
         })
     }
 
@@ -729,6 +889,9 @@ impl App {
     fn show(&self, page_url: &str, html: &str) {
         let tab_id = self.active_tab_id();
         self.set_tab_url(tab_id, page_url);
+        // Internal pages render instantly, so their tab title should not wait
+        // for a document title event that may never come.
+        self.set_tab_title(tab_id, &display_title(page_url, self.language.get()));
         self.mark_loaded(tab_id);
         match self.content_view.borrow().as_ref() {
             Some(view) => match view.navigate_to_string(html) {
@@ -753,8 +916,34 @@ impl App {
             self.autosave.get(),
             &account,
             self.zoom.get(),
+            &self.store.directory().to_string_lossy(),
         );
         self.show("kitten://settings", &html);
+    }
+
+    fn show_permissions(&self) {
+        let html = permissions_page(self.language.get(), &self.permissions.borrow());
+        self.show("kitten://permissions", &html);
+    }
+
+    fn show_tabs(&self) {
+        let rows: Vec<(String, String, bool)> = {
+            let tabs = self.tabs.borrow();
+            let active = self.active_index();
+            tabs.iter()
+                .enumerate()
+                .map(|(index, tab)| {
+                    let title = if tab.title.is_empty() {
+                        display_title(&tab.url, self.language.get())
+                    } else {
+                        tab.title.clone()
+                    };
+                    (title, tab.url.clone(), index == active)
+                })
+                .collect()
+        };
+        let html = tabs_page(self.language.get(), &rows);
+        self.show("kitten://tabs", &html);
     }
 
     fn show_accounts(&self) {
@@ -800,10 +989,14 @@ impl App {
             return;
         }
         let hwnd = self.window.get().unwrap_or(std::ptr::null_mut());
-        let question = format!(
-            "Supprimer le compte « {name} » et toutes ses données ?\n\
-             Historique, favoris, session et index de recherche seront perdus."
-        );
+        let question = ui_text(
+            self.language.get(),
+            "Supprimer le compte « %1 » et toutes ses données ?\n\
+             Historique, favoris, session et index de recherche seront perdus.",
+            "Delete the account \"%1\" and all its data?\n\
+             History, bookmarks, session and search index will be lost.",
+        )
+        .replace("%1", &name);
         if !confirm(hwnd, &question) {
             return;
         }
@@ -840,6 +1033,7 @@ impl App {
     }
 
     fn show_downloads(&self) {
+        self.remember_downloads();
         let rows = self.download_rows();
         let html = downloads::downloads_page(self.language.get(), &rows);
         self.show("kitten://downloads", &html);
@@ -881,11 +1075,20 @@ impl App {
         }
     }
 
-    /// Saves the index after a change (never in a private window).
+    /// Saves the index after a change (never in a private window). Writes are
+    /// throttled: the index is several hundred kilobytes and a page load must
+    /// not rewrite it every time. [`App::persist`] still saves it on exit.
     fn save_index(&self) {
         if self.private {
             return;
         }
+        let now = Instant::now();
+        if let Some(last) = self.last_index_save.get() {
+            if now.duration_since(last) < Duration::from_secs(2) {
+                return;
+            }
+        }
+        self.last_index_save.set(Some(now));
         let _ = self.store.save_search_index(&self.index.borrow());
     }
 
@@ -921,33 +1124,90 @@ impl App {
     }
 
     fn download_rows(&self) -> Vec<DownloadRow> {
-        self.downloads
+        let live: Vec<DownloadRow> = self
+            .downloads
             .borrow()
             .iter()
             .map(|item| {
-                let name = Path::new(&item.path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_else(|| item.path.clone());
                 let received = item.operation.bytes_received();
                 let total = item.operation.total_bytes_to_receive();
+                let label = downloads::download_state_label(
+                    self.language.get(),
+                    &format!("{:?}", item.operation.state()),
+                );
                 let state = if total > 0 {
-                    format!(
-                        "{} / {} · {:?}",
-                        human_size(received),
-                        human_size(total),
-                        item.operation.state()
-                    )
+                    format!("{} / {} · {label}", human_size(received), human_size(total))
                 } else {
-                    format!("{} · {:?}", human_size(received), item.operation.state())
+                    format!("{} · {label}", human_size(received))
                 };
                 DownloadRow {
-                    name,
+                    name: download_name(&item.path),
                     url: item.url.clone(),
                     state,
                 }
             })
-            .collect()
+            .collect();
+        let paths: Vec<String> = self
+            .downloads
+            .borrow()
+            .iter()
+            .map(|item| item.path.clone())
+            .collect();
+        let mut rows = live;
+        for saved in self.saved_downloads.borrow().iter() {
+            if paths.iter().any(|path| path == &saved.path) {
+                continue;
+            }
+            rows.push(DownloadRow {
+                name: download_name(&saved.path),
+                url: saved.url.clone(),
+                state: downloads::download_state_label(self.language.get(), &saved.state),
+            });
+        }
+        rows
+    }
+
+    /// Copies finished downloads into the profile so the list survives a restart.
+    fn remember_downloads(&self) {
+        if self.private {
+            return;
+        }
+        let mut saved = self.saved_downloads.borrow_mut();
+        for item in self.downloads.borrow().iter() {
+            let state = format!("{:?}", item.operation.state());
+            match saved.iter_mut().find(|entry| entry.path == item.path) {
+                Some(entry) => {
+                    entry.url = item.url.clone();
+                    entry.state = state;
+                }
+                None => saved.insert(
+                    0,
+                    SavedDownload {
+                        url: item.url.clone(),
+                        path: item.path.clone(),
+                        state,
+                    },
+                ),
+            }
+        }
+        saved.truncate(100);
+        let _ = self.store.save_saved_downloads(&saved);
+    }
+
+    /// Paths in the same order as [`App::download_rows`], for open/reveal links.
+    fn download_paths(&self) -> Vec<String> {
+        let mut paths: Vec<String> = self
+            .downloads
+            .borrow()
+            .iter()
+            .map(|item| item.path.clone())
+            .collect();
+        for saved in self.saved_downloads.borrow().iter() {
+            if !paths.iter().any(|path| path == &saved.path) {
+                paths.push(saved.path.clone());
+            }
+        }
+        paths
     }
 
     fn import_bookmarks(&self) {
@@ -981,8 +1241,17 @@ impl App {
         };
         let text = String::from_utf8_lossy(&bytes);
         let imported = import_bookmarks(&extract_urls(&text));
-        if !imported.is_empty() {
-            self.bookmarks.borrow_mut().extend(imported);
+        let added = {
+            let mut bookmarks = self.bookmarks.borrow_mut();
+            let before = bookmarks.len();
+            merge_bookmarks(&mut bookmarks, imported);
+            bookmarks[before..].to_vec()
+        };
+        for url in &added {
+            self.index.borrow_mut().record_bookmark(url);
+        }
+        if !added.is_empty() {
+            self.save_index();
             self.persist();
         }
         self.show_bookmarks();
@@ -998,7 +1267,29 @@ impl App {
         let language = self.language.get();
         if lower == "kitten://home" {
             let indexed = self.index.borrow().len();
-            let html = home_page(language, self.private, &self.engine.borrow(), indexed);
+            let recent: Vec<(String, String)> = self
+                .history
+                .borrow()
+                .entries
+                .iter()
+                .filter(|entry| entry.url.starts_with("http"))
+                .take(6)
+                .map(|entry| {
+                    let title = if entry.title.is_empty() {
+                        display_title(&entry.url, language)
+                    } else {
+                        entry.title.clone()
+                    };
+                    (title, entry.url.clone())
+                })
+                .collect();
+            let html = home_page(
+                language,
+                self.private,
+                &self.engine.borrow(),
+                indexed,
+                &recent,
+            );
             self.show("kitten://home", &html);
             return true;
         }
@@ -1047,6 +1338,135 @@ impl App {
             self.show_history();
             return true;
         }
+        if lower == "kitten://history/clear" {
+            self.history.borrow_mut().clear();
+            self.persist();
+            self.show_history();
+            return true;
+        }
+        if let Some(position) = lower.strip_prefix("kitten://history/delete/") {
+            if let Ok(position) = position.parse::<usize>() {
+                let removed = {
+                    let mut history = self.history.borrow_mut();
+                    if position < history.entries.len() {
+                        Some(history.entries.remove(position))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(entry) = removed {
+                    self.index.borrow_mut().forget_visit(&entry.url);
+                    self.persist();
+                }
+            }
+            self.show_history();
+            return true;
+        }
+        if let Some(position) = lower.strip_prefix("kitten://bookmark/remove/") {
+            if let Ok(position) = position.parse::<usize>() {
+                let mut bookmarks = self.bookmarks.borrow_mut();
+                if position < bookmarks.len() {
+                    let url = bookmarks.remove(position);
+                    drop(bookmarks);
+                    self.index.borrow_mut().forget_bookmark(&url);
+                    self.persist();
+                }
+            }
+            self.show_bookmarks();
+            return true;
+        }
+        if lower == "kitten://permissions" {
+            self.show_permissions();
+            return true;
+        }
+        if let Some(position) = lower.strip_prefix("kitten://permissions/revoke/") {
+            if let Ok(position) = position.parse::<usize>() {
+                self.permissions.borrow_mut().forget(position);
+                let _ = self.store.save_permissions(&self.permissions.borrow());
+            }
+            self.show_permissions();
+            return true;
+        }
+        if lower == "kitten://tabs" {
+            self.show_tabs();
+            return true;
+        }
+        if let Some(position) = lower.strip_prefix("kitten://tab/switch/") {
+            if let Ok(position) = position.parse::<usize>() {
+                self.switch_tab(position);
+            }
+            return true;
+        }
+        if lower == "kitten://action/opendata" {
+            let folder = self.store.directory().to_string_lossy().to_string();
+            open_path(&folder);
+            self.show_settings();
+            return true;
+        }
+        if lower == "kitten://action/resetprefs" {
+            let hwnd = self.window.get().unwrap_or(std::ptr::null_mut());
+            let question = ui_text(
+                self.language.get(),
+                "Rétablir tous les réglages par défaut ? L’historique, les favoris et les comptes sont conservés.",
+                "Restore every default setting? History, bookmarks and accounts are kept.",
+            );
+            if confirm(hwnd, &question) {
+                let defaults = Preferences::default();
+                self.language.set(language_from_code(&defaults.language));
+                *self.engine.borrow_mut() = defaults.search_engine.clone();
+                self.safe_view.set(defaults.prefer_safe_view);
+                self.protection.set(defaults.strict_tracking);
+                self.restore_session.set(defaults.restore_session);
+                self.bookmarks_bar.set(defaults.show_bookmarks_bar);
+                self.autosave.set(defaults.password_autosave);
+                self.zoom.set(defaults.default_zoom);
+                self.with_active_controller(|controller| {
+                    let _ = controller.set_zoom_factor(defaults.default_zoom);
+                });
+                self.persist();
+                self.layout();
+                self.refresh_chrome();
+            }
+            self.show_settings();
+            return true;
+        }
+        if lower == "kitten://downloads/clear" {
+            self.downloads.borrow_mut().clear();
+            self.saved_downloads.borrow_mut().clear();
+            let _ = self.store.save_saved_downloads(&[]);
+            self.push();
+            self.show_downloads();
+            return true;
+        }
+        if let Some(position) = lower.strip_prefix("kitten://downloads/open/") {
+            if let Ok(position) = position.parse::<usize>() {
+                let path = self.download_paths().get(position).cloned();
+                if let Some(path) = path {
+                    if !open_path(&path) {
+                        let hwnd = self.window.get().unwrap_or(std::ptr::null_mut());
+                        let message = ui_text(
+                            self.language.get(),
+                            "Impossible d’ouvrir %1.",
+                            "Could not open %1.",
+                        )
+                        .replace("%1", &path);
+                        confirm(hwnd, &message);
+                    }
+                }
+            }
+            self.show_downloads();
+            return true;
+        }
+        if let Some(position) = lower.strip_prefix("kitten://downloads/reveal/") {
+            if let Ok(position) = position.parse::<usize>() {
+                let path = self.download_paths().get(position).cloned();
+                if let Some(path) = path {
+                    reveal_path(&path);
+                }
+            }
+            self.show_downloads();
+            return true;
+        }
         if lower == "kitten://accounts" {
             self.show_accounts();
             return true;
@@ -1063,7 +1483,7 @@ impl App {
             if let Ok(percent) = percent.parse::<f64>() {
                 let zoom = normalized_zoom(percent / 100.0);
                 self.zoom.set(zoom);
-                self.persist();
+                self.persist_prefs();
                 self.with_active_controller(|controller| {
                     let _ = controller.set_zoom_factor(zoom);
                 });
@@ -1085,6 +1505,21 @@ impl App {
             self.persist();
             self.refresh_chrome();
             self.show_settings();
+            return true;
+        }
+        if lower.starts_with("kitten://") {
+            // An unknown internal page must say so instead of handing the
+            // custom scheme to the renderer, which cannot load it.
+            let html = error_page(
+                language,
+                &ui_text(
+                    language,
+                    "Cette page interne n’existe pas.",
+                    "This internal page does not exist.",
+                ),
+                page,
+            );
+            self.show(page, &html);
             return true;
         }
         if let Some(key) = lower.strip_prefix("kitten://toggle/") {
@@ -1123,28 +1558,34 @@ impl App {
         self.mark_loaded(tab_id);
     }
 
-    /// Navigates the active tab.
+    /// Navigates the active tab. Tracking parameters are stripped from web
+    /// addresses before the request leaves the browser.
     fn navigate(&self, target: &str) {
         if target.is_empty() {
             return;
         }
+        let target = if target.starts_with("http://") || target.starts_with("https://") {
+            clean_url(target)
+        } else {
+            target.to_owned()
+        };
         let tab_id = self.active_tab_id();
         if !self.ensure_view(tab_id) {
             return;
         }
-        if self.internal(target) {
+        if self.internal(&target) {
             return;
         }
         stage(&format!("navigate tab {tab_id} -> {target}"));
-        self.set_tab_url(tab_id, target);
+        self.set_tab_url(tab_id, &target);
         self.mark_loaded(tab_id);
         if self.safe_view.get() {
-            self.start_safe_view(tab_id, target);
+            self.start_safe_view(tab_id, &target);
         } else if let Some(view) = self.content_view.borrow().as_ref() {
             // A tab that showed a Safe View page keeps scripting off until the
             // next normal navigation re-enables it.
             set_view_scripts(view, true);
-            match view.navigate(target) {
+            match view.navigate(&target) {
                 Ok(()) => stage("navigate accepted"),
                 Err(error) => eprintln!("[navigate] {target} failed: {error:?}"),
             }
@@ -1154,6 +1595,10 @@ impl App {
 
     /// Opens `target` in a new tab and focuses it.
     fn open_tab(&self, target: &str) {
+        if self.tabs.borrow().len() >= MAX_TABS {
+            stage(&format!("tab limit reached ({MAX_TABS})"));
+            return;
+        }
         let target = if target.trim().is_empty() {
             "kitten://home".to_owned()
         } else {
@@ -1175,6 +1620,121 @@ impl App {
         self.active.set(index);
         *self.url.borrow_mut() = target.clone();
         self.activate();
+        self.persist_session();
+    }
+
+    /// Remembers a closed tab so `Ctrl+Shift+T` can restore it.
+    fn remember_closed(&self, tab: &Tab, position: usize) {
+        let mut closed = self.closed.borrow_mut();
+        if closed.len() >= MAX_CLOSED_TABS {
+            closed.remove(0);
+        }
+        closed.push(ClosedTab {
+            url: tab.url.clone(),
+            title: tab.title.clone(),
+            pinned: tab.pinned,
+            position,
+        });
+    }
+
+    /// Restores the most recently closed tab at its original position.
+    fn reopen_closed_tab(&self) {
+        let Some(tab) = self.closed.borrow_mut().pop() else {
+            return;
+        };
+        let id = {
+            let id = self.next_id.get() + 1;
+            self.next_id.set(id);
+            id
+        };
+        let position = tab.position.min(self.tabs.borrow().len());
+        self.tabs.borrow_mut().insert(
+            position,
+            Tab {
+                id,
+                url: tab.url.clone(),
+                title: tab.title,
+                pinned: tab.pinned,
+                blocked: 0,
+            },
+        );
+        self.active.set(position);
+        *self.url.borrow_mut() = tab.url;
+        self.activate();
+        self.persist_session();
+    }
+
+    /// Opens a copy of a tab right after it.
+    fn duplicate_tab(&self, index: usize) {
+        let Some(tab) = self.tabs.borrow().get(index).cloned() else {
+            return;
+        };
+        let id = {
+            let id = self.next_id.get() + 1;
+            self.next_id.set(id);
+            id
+        };
+        self.tabs.borrow_mut().insert(
+            index + 1,
+            Tab {
+                id,
+                url: tab.url.clone(),
+                title: tab.title,
+                pinned: tab.pinned,
+                blocked: 0,
+            },
+        );
+        self.active.set(index + 1);
+        *self.url.borrow_mut() = tab.url;
+        self.activate();
+        self.persist_session();
+    }
+
+    /// Closes every tab except `index`, remembering them for reopening.
+    fn close_other_tabs(&self, index: usize) {
+        if index >= self.tabs.borrow().len() {
+            return;
+        }
+        let keep_id = self.tabs.borrow()[index].id;
+        let removed: Vec<(usize, Tab)> = self
+            .tabs
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.id != keep_id)
+            .map(|(position, tab)| (position, tab.clone()))
+            .collect();
+        if removed.is_empty() {
+            return;
+        }
+        for (_, tab) in &removed {
+            self.destroy_view(tab.id);
+        }
+        for (position, tab) in removed.iter().rev() {
+            self.remember_closed(tab, *position);
+        }
+        let kept = self.tabs.borrow()[index].clone();
+        self.tabs.borrow_mut().clear();
+        self.tabs.borrow_mut().push(kept);
+        self.active.set(0);
+        self.activate();
+        self.persist_session();
+    }
+
+    /// Tabs are numbered from 1; 9 always means the last tab.
+    fn select_tab(&self, number: usize) {
+        let len = self.tabs.borrow().len();
+        if len == 0 {
+            return;
+        }
+        let index = if number >= 9 {
+            len - 1
+        } else {
+            number.saturating_sub(1)
+        };
+        if index < len {
+            self.switch_tab(index);
+        }
     }
 
     fn destroy_view(&self, tab_id: usize) {
@@ -1202,7 +1762,9 @@ impl App {
         if index >= len {
             return;
         }
-        let id = self.tabs.borrow()[index].id;
+        let tab = self.tabs.borrow()[index].clone();
+        self.remember_closed(&tab, index);
+        let id = tab.id;
         self.destroy_view(id);
         if len == 1 {
             let new_id = {
@@ -1220,6 +1782,7 @@ impl App {
             self.active.set(0);
             *self.url.borrow_mut() = "kitten://home".to_owned();
             self.activate();
+            self.persist_session();
             return;
         }
         self.tabs.borrow_mut().remove(index);
@@ -1228,7 +1791,44 @@ impl App {
         let url = self.tabs.borrow()[new_index].url.clone();
         *self.url.borrow_mut() = url;
         self.activate();
-        self.persist();
+        self.persist_session();
+    }
+
+    /// Moves a tab to another position; renderers are keyed by tab id, so they
+    /// survive the move and keep their page state.
+    fn move_tab(&self, from: usize, to: usize) {
+        let len = self.tabs.borrow().len();
+        if from >= len || to >= len || from == to {
+            return;
+        }
+        let active_id = self.active_tab_id();
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            let tab = tabs.remove(from);
+            tabs.insert(to, tab);
+        }
+        if let Some(position) = self
+            .tabs
+            .borrow()
+            .iter()
+            .position(|tab| tab.id == active_id)
+        {
+            self.active.set(position);
+        }
+        self.persist_session();
+        self.push();
+    }
+
+    /// Copies the active address to the clipboard.
+    fn copy_address(&self) {
+        let url = self.url.borrow().clone();
+        if url.is_empty() {
+            return;
+        }
+        let hwnd = self.window.get().unwrap_or(std::ptr::null_mut());
+        if !copy_text(hwnd, &url) {
+            stage("clipboard copy failed");
+        }
     }
 
     fn switch_tab(&self, index: usize) {
@@ -1239,12 +1839,20 @@ impl App {
         let url = self.tabs.borrow()[index].url.clone();
         *self.url.borrow_mut() = url;
         self.activate();
+        self.persist_session();
     }
 
     fn next_tab(&self) {
         let len = self.tabs.borrow().len();
         if len > 1 {
             self.switch_tab((self.active_index() + 1) % len);
+        }
+    }
+
+    fn previous_tab(&self) {
+        let len = self.tabs.borrow().len();
+        if len > 1 {
+            self.switch_tab((self.active_index() + len - 1) % len);
         }
     }
 
@@ -1276,21 +1884,111 @@ impl App {
         self.push();
     }
 
+    /// Removes one bookmark from the bar and from the local index.
+    fn remove_bookmark(&self, url: &str) {
+        let removed = {
+            let mut bookmarks = self.bookmarks.borrow_mut();
+            match bookmarks.iter().position(|bookmark| bookmark == url) {
+                Some(index) => {
+                    bookmarks.remove(index);
+                    true
+                }
+                None => false,
+            }
+        };
+        if removed {
+            self.index.borrow_mut().forget_bookmark(url);
+            self.save_index();
+            self.persist();
+            self.push();
+        }
+    }
+
+    /// Native context menu for one bookmark on the bar.
+    fn open_bookmark_menu(&self, url: &str) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW,
+            SetForegroundWindow, TrackPopupMenu, MF_STRING, TPM_LEFTALIGN, TPM_RETURNCMD,
+            TPM_TOPALIGN, WM_NULL,
+        };
+        let Some(hwnd) = self.window.get() else {
+            return;
+        };
+        let menu = unsafe { CreatePopupMenu() };
+        if menu.is_null() {
+            return;
+        }
+        let language = self.language.get();
+        let entries: [(String, usize); 2] = [
+            (
+                ui_text(
+                    language,
+                    "Ouvrir dans un nouvel onglet",
+                    "Open in a new tab",
+                ),
+                1,
+            ),
+            (
+                ui_text(language, "Retirer des favoris", "Remove bookmark"),
+                2,
+            ),
+        ];
+        for (label, id) in &entries {
+            let label: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe {
+                AppendMenuW(menu, MF_STRING, *id, label.as_ptr());
+            }
+        }
+        let mut point = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut point);
+            SetForegroundWindow(hwnd);
+        }
+        let selected = unsafe {
+            TrackPopupMenu(
+                menu,
+                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
+                point.x,
+                point.y,
+                0,
+                hwnd,
+                std::ptr::null(),
+            )
+        };
+        unsafe {
+            DestroyMenu(menu);
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+        }
+        match selected {
+            1 => self.open_tab(url),
+            2 => self.remove_bookmark(url),
+            _ => {}
+        }
+    }
+
     fn toggle_bookmark(&self) {
         let url = self.url.borrow().clone();
         if !url.starts_with("http") {
             return;
         }
-        {
+        let removed = {
             let mut bookmarks = self.bookmarks.borrow_mut();
             match bookmarks.iter().position(|bookmark| *bookmark == url) {
                 Some(index) => {
                     bookmarks.remove(index);
+                    true
                 }
-                None => bookmarks.push(url.clone()),
+                None => {
+                    bookmarks.push(url.clone());
+                    false
+                }
             }
+        };
+        if removed {
+            self.index.borrow_mut().forget_bookmark(&url);
+        } else {
+            self.index.borrow_mut().record_bookmark(&url);
         }
-        self.index.borrow_mut().record_bookmark(&url);
         self.save_index();
         self.persist();
         self.push();
@@ -1308,8 +2006,42 @@ impl App {
             .collect()
     }
 
+    /// Writes only the history (a late page title must not rewrite the index).
+    fn persist_history(&self) {
+        if self.private {
+            return;
+        }
+        let _ = self.store.save_history(&self.history.borrow());
+    }
+
+    /// Writes only the session: tab switches must stay cheap, while the full
+    /// [`App::persist`] also rewrites the search index.
+    fn persist_session(&self) {
+        if self.private {
+            return;
+        }
+        let session = Session::from_tabs(&self.session_tabs(), self.active_index());
+        let _ = self.store.save_session(&session);
+    }
+
     /// Writes prefs, history, bookmarks and the session (never in private mode).
     fn persist(&self) {
+        if self.private {
+            return;
+        }
+        self.persist_prefs();
+        if !self.downloads.borrow().is_empty() {
+            self.remember_downloads();
+        }
+        let _ = self.store.save_history(&self.history.borrow());
+        let _ = self.store.save_bookmarks(&self.bookmarks.borrow());
+        let session = Session::from_tabs(&self.session_tabs(), self.active_index());
+        let _ = self.store.save_session(&session);
+        let _ = self.store.save_search_index(&self.index.borrow());
+    }
+
+    /// Writes only the preferences (zoom changes must not rewrite the index).
+    fn persist_prefs(&self) {
         if self.private {
             return;
         }
@@ -1325,11 +2057,6 @@ impl App {
         if let Err(error) = self.store.save_prefs(&prefs) {
             eprintln!("[store] prefs: {error}");
         }
-        let _ = self.store.save_history(&self.history.borrow());
-        let _ = self.store.save_bookmarks(&self.bookmarks.borrow());
-        let session = Session::from_tabs(&self.session_tabs(), self.active_index());
-        let _ = self.store.save_session(&session);
-        let _ = self.store.save_search_index(&self.index.borrow());
     }
 
     /// Runs `action` against the active tab's controller.
@@ -1344,16 +2071,24 @@ impl App {
     }
 
     fn zoom(&self, delta: f64) {
-        self.with_active_controller(|controller| {
-            let factor = (controller.zoom_factor() + delta).clamp(0.25, 5.0);
-            let _ = controller.set_zoom_factor(factor);
-        });
+        let factor = (self.zoom.get() + delta).clamp(0.25, 5.0);
+        self.zoom.set(factor);
+        self.apply_zoom(factor);
+        self.persist_prefs();
+    }
+
+    /// Applies one zoom level to every open renderer, so the chip and the
+    /// visible page never disagree after a tab switch.
+    fn apply_zoom(&self, factor: f64) {
+        for view in self.views.borrow().iter() {
+            let _ = view.controller.set_zoom_factor(factor);
+        }
     }
 
     fn reset_zoom(&self) {
-        self.with_active_controller(|controller| {
-            let _ = controller.set_zoom_factor(1.0);
-        });
+        self.zoom.set(1.0);
+        self.apply_zoom(1.0);
+        self.persist_prefs();
     }
 
     fn find(&self, text: &str, backwards: bool) {
@@ -1401,8 +2136,12 @@ impl App {
                 tab.blocked = 0;
             }
         }
+        let url = self.url.borrow().clone();
+        if url.starts_with("kitten://") {
+            self.internal(&url);
+            return;
+        }
         if self.safe_view.get() {
-            let url = self.url.borrow().clone();
             if url.starts_with("http") {
                 self.start_safe_view(tab_id, &url);
             }
@@ -1438,45 +2177,77 @@ impl App {
         }
     }
 
-    /// Labels and ids of the browser menu. It is drawn as a native popup, so it
-    /// can never be clipped by the chrome strip; `0` is a separator and
-    /// `u32::MAX` the disabled account header.
-    ///
-    /// Kept outside [`App`] so the labels are testable without a window.
-    fn menu_entries(language: UiLanguage, account: &str) -> Vec<(u32, String)> {
+    /// Native context menu for one tab: pin, duplicate, close the others, close.
+    fn open_tab_menu(&self, index: usize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW,
+            SetForegroundWindow, TrackPopupMenu, MF_SEPARATOR, MF_STRING, TPM_LEFTALIGN,
+            TPM_RETURNCMD, TPM_TOPALIGN, WM_NULL,
+        };
+        let Some(tab) = self.tabs.borrow().get(index).cloned() else {
+            return;
+        };
+        let Some(hwnd) = self.window.get() else {
+            return;
+        };
+        let menu = unsafe { CreatePopupMenu() };
+        if menu.is_null() {
+            return;
+        }
+        let language = self.language.get();
         let text = |french: &str, english: &str| ui_text(language, french, english);
-        vec![
+        let entries: [(String, usize); 5] = [
             (
-                u32::MAX,
-                format!("{} \u{00b7} {}", text("Compte", "Account"), account),
+                if tab.pinned {
+                    text("Détacher l’onglet", "Unpin tab")
+                } else {
+                    text("Épingler l’onglet", "Pin tab")
+                },
+                1,
             ),
-            (1, text("Gérer les comptes…", "Manage accounts…")),
-            (0, String::new()),
-            (2, format!("{}\tCtrl+T", text("Nouvel onglet", "New tab"))),
-            (
-                3,
-                format!(
-                    "{}\tCtrl+Maj+N",
-                    text("Nouvelle fenêtre privée", "New private window")
-                ),
-            ),
-            (0, String::new()),
-            (4, format!("{}\tCtrl+H", text("Historique", "History"))),
-            (
-                5,
-                format!("{}\tCtrl+J", text("Téléchargements", "Downloads")),
-            ),
-            (6, text("Favoris", "Bookmarks")),
-            (0, String::new()),
-            (7, text("Paramètres", "Settings")),
-            (8, text("Importer des favoris…", "Import bookmarks…")),
-            (0, String::new()),
-            (
-                9,
-                text("\u{00c0} propos d'Open Kitten", "About Open Kitten"),
-            ),
-            (10, text("Quitter", "Quit")),
-        ]
+            (text("Dupliquer l’onglet", "Duplicate tab"), 2),
+            (text("Fermer les autres onglets", "Close other tabs"), 3),
+            (String::new(), 0),
+            (text("Fermer l’onglet", "Close tab"), 4),
+        ];
+        for (label, id) in &entries {
+            let label: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+            let (flags, command) = if *id == 0 {
+                (MF_SEPARATOR, 0)
+            } else {
+                (MF_STRING, *id)
+            };
+            unsafe {
+                AppendMenuW(menu, flags, command, label.as_ptr());
+            }
+        }
+        let mut point = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut point);
+            SetForegroundWindow(hwnd);
+        }
+        let selected = unsafe {
+            TrackPopupMenu(
+                menu,
+                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
+                point.x,
+                point.y,
+                0,
+                hwnd,
+                std::ptr::null(),
+            )
+        };
+        unsafe {
+            DestroyMenu(menu);
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+        }
+        match selected {
+            1 => self.toggle_pin(index),
+            2 => self.duplicate_tab(index),
+            3 => self.close_other_tabs(index),
+            4 => self.close_tab(index),
+            _ => {}
+        }
     }
 
     /// Shows the browser menu as a native popup under the mouse pointer.
@@ -1489,20 +2260,28 @@ impl App {
         let Some(hwnd) = self.window.get() else {
             return;
         };
-        let account = self.accounts.borrow().active_account().name.clone();
         let menu = unsafe { CreatePopupMenu() };
         if menu.is_null() {
             return;
         }
-        for (id, label) in Self::menu_entries(self.language.get(), &account) {
-            let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
-            let flags = match id {
-                0 => MF_SEPARATOR,
-                u32::MAX => MF_STRING | MF_GRAYED,
-                _ => MF_STRING,
+        let entries = menu_entries(
+            self.language.get(),
+            &self.accounts.borrow().active_account().name,
+        );
+        for (index, entry) in entries.iter().enumerate() {
+            let label: Vec<u16> = entry
+                .label()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let (flags, id) = match entry {
+                MenuEntry::Separator => (MF_SEPARATOR, 0),
+                MenuEntry::Header(_) => (MF_STRING | MF_GRAYED, 0),
+                // Ids are positions, so a selection maps straight back to its entry.
+                MenuEntry::Item(..) => (MF_STRING, index + 1),
             };
             unsafe {
-                AppendMenuW(menu, flags, id as usize, wide.as_ptr());
+                AppendMenuW(menu, flags, id, label.as_ptr());
             }
         }
         let mut point = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
@@ -1526,40 +2305,35 @@ impl App {
             // Standard menu dismissal: keeps the owner window responsive.
             PostMessageW(hwnd, WM_NULL, 0, 0);
         }
-        self.run_menu_action(selected as u32);
-    }
-
-    /// Runs the action chosen in the native menu.
-    fn run_menu_action(&self, id: u32) {
-        match id {
-            1 => self.show_accounts(),
-            2 => self.open_tab("kitten://home"),
-            3 => Self::spawn_private(),
-            4 => self.show_history(),
-            5 => self.show_downloads(),
-            6 => self.show_bookmarks(),
-            7 => self.show_settings(),
-            8 => self.import_bookmarks(),
-            9 => self.about(),
-            10 => quit(),
-            _ => {}
+        if selected > 0 {
+            if let Some(MenuEntry::Item(command, _)) = entries.get(selected as usize - 1) {
+                command.run(self);
+            }
         }
     }
 
     fn about(&self) {
         if let Some(hwnd) = self.window.get() {
-            let message: Vec<u16> =
+            let text = ui_text(
+                self.language.get(),
                 "Open Kitten 2.0 — navigateur Rust, un moteur de rendu par onglet.\n\
                  Aucune télémétrie, aucune synchronisation distante.\n\
                  Comptes locaux : chaque profil garde ses données sur ce disque.\n\
-                 Recherche : Kitten Search par défaut."
-                    .encode_utf16()
-                    .chain(std::iter::once(0))
-                    .collect();
-            let caption: Vec<u16> = "À propos d'Open Kitten"
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
+                 Recherche : Kitten Search par défaut.",
+                "Open Kitten 2.0 — Rust browser, one renderer per tab.\n\
+                 No telemetry, no remote sync.\n\
+                 Local accounts: every profile keeps its data on this disk.\n\
+                 Search: Kitten Search by default.",
+            );
+            let message: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+            let caption: Vec<u16> = ui_text(
+                self.language.get(),
+                "À propos d'Open Kitten",
+                "About Open Kitten",
+            )
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
             unsafe {
                 let _ = windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
                     hwnd,
@@ -1620,26 +2394,183 @@ impl App {
             // Closing the find bar must not re-enable scripting on a Safe View page.
             "findclose" => {}
             "ready" => self.push(),
-            "menu" => {
-                let action = value.get("action").and_then(|v| v.as_str()).unwrap_or("");
-                match action {
-                    "open" => self.open_menu(),
-                    "newtab" => self.open_tab("kitten://home"),
-                    "private" => Self::spawn_private(),
-                    "history" => self.show_history(),
-                    "downloads" => self.show_downloads(),
-                    "bookmarks" => self.show_bookmarks(),
-                    "accounts" => self.show_accounts(),
-                    "settings" => self.show_settings(),
-                    "import" => self.import_bookmarks(),
-                    "about" => self.about(),
-                    "quit" => quit(),
-                    _ => {}
-                }
+            "downloads" => self.show_downloads(),
+            "menu" => self.open_menu(),
+            "zoomreset" => self.reset_zoom(),
+            "reopen" => self.reopen_closed_tab(),
+            "duplicatetab" => self.duplicate_tab(index),
+            "closeothers" => self.close_other_tabs(index),
+            "tabmenu" => self.open_tab_menu(index),
+            "movetab" => {
+                let from = value.get("from").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let to = value.get("to").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                self.move_tab(from, to);
+            }
+            "copyurl" => self.copy_address(),
+            "bookmarkmenu" => {
+                let url = value.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                self.open_bookmark_menu(url);
             }
             _ => {}
         }
     }
+}
+
+/// What one item of the browser menu does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum MenuCommand {
+    Accounts,
+    NewTab,
+    ReopenClosedTab,
+    DuplicateTab,
+    PrivateWindow,
+    History,
+    Downloads,
+    Bookmarks,
+    LocalIndex,
+    TabSearch,
+    DownloadFolder,
+    Privacy,
+    SitePermissions,
+    CopyAddress,
+    Settings,
+    ZoomReset,
+    ImportBookmarks,
+    About,
+    Quit,
+}
+
+impl MenuCommand {
+    fn run(self, app: &App) {
+        match self {
+            Self::Accounts => app.show_accounts(),
+            Self::NewTab => app.open_tab("kitten://home"),
+            Self::ReopenClosedTab => app.reopen_closed_tab(),
+            Self::DuplicateTab => app.duplicate_tab(app.active_index()),
+            Self::PrivateWindow => App::spawn_private(),
+            Self::History => app.show_history(),
+            Self::Downloads => app.show_downloads(),
+            Self::Bookmarks => app.show_bookmarks(),
+            Self::LocalIndex => app.show_index(),
+            Self::TabSearch => app.show_tabs(),
+            Self::DownloadFolder => {
+                open_path(&download_dir().to_string_lossy());
+            }
+            Self::Privacy => {
+                let html = privacy_page(app.language.get());
+                app.show("kitten://privacy", &html);
+            }
+            Self::SitePermissions => app.show_permissions(),
+            Self::CopyAddress => app.copy_address(),
+            Self::Settings => app.show_settings(),
+            Self::ZoomReset => app.reset_zoom(),
+            Self::ImportBookmarks => app.import_bookmarks(),
+            Self::About => app.about(),
+            Self::Quit => quit(),
+        }
+    }
+}
+
+/// One line of the browser menu: a separator, the disabled account header, or
+/// an item that runs a [`MenuCommand`].
+enum MenuEntry {
+    Separator,
+    Header(String),
+    Item(MenuCommand, String),
+}
+
+impl MenuEntry {
+    /// The text handed to Win32; empty for a separator.
+    fn label(&self) -> &str {
+        match self {
+            Self::Separator => "",
+            Self::Header(label) | Self::Item(_, label) => label,
+        }
+    }
+}
+
+/// The browser menu in display order. It is drawn as a native popup, so it can
+/// never be clipped by the chrome strip, and the popup ids live only for the
+/// duration of one [`App::open_menu`] call.
+fn menu_entries(language: UiLanguage, account: &str) -> Vec<MenuEntry> {
+    let text = |french: &str, english: &str| ui_text(language, french, english);
+    vec![
+        MenuEntry::Header(format!("{} \u{00b7} {account}", text("Compte", "Account"))),
+        MenuEntry::Item(
+            MenuCommand::Accounts,
+            text("Gérer les comptes…", "Manage accounts…"),
+        ),
+        MenuEntry::Separator,
+        MenuEntry::Item(
+            MenuCommand::NewTab,
+            format!("{}\tCtrl+T", text("Nouvel onglet", "New tab")),
+        ),
+        MenuEntry::Item(
+            MenuCommand::ReopenClosedTab,
+            format!(
+                "{}\tCtrl+Maj+T",
+                text("Rouvrir l’onglet fermé", "Reopen closed tab")
+            ),
+        ),
+        MenuEntry::Item(
+            MenuCommand::DuplicateTab,
+            text("Dupliquer l’onglet", "Duplicate tab"),
+        ),
+        MenuEntry::Item(
+            MenuCommand::PrivateWindow,
+            format!(
+                "{}\tCtrl+Maj+N",
+                text("Nouvelle fenêtre privée", "New private window")
+            ),
+        ),
+        MenuEntry::Separator,
+        MenuEntry::Item(
+            MenuCommand::History,
+            format!("{}\tCtrl+H", text("Historique", "History")),
+        ),
+        MenuEntry::Item(
+            MenuCommand::Downloads,
+            format!("{}\tCtrl+J", text("Téléchargements", "Downloads")),
+        ),
+        MenuEntry::Item(MenuCommand::Bookmarks, text("Favoris", "Bookmarks")),
+        MenuEntry::Item(MenuCommand::LocalIndex, text("Index local", "Local index")),
+        MenuEntry::Item(
+            MenuCommand::TabSearch,
+            format!(
+                "{}\tCtrl+Maj+A",
+                text("Rechercher un onglet…", "Search tabs…")
+            ),
+        ),
+        MenuEntry::Item(
+            MenuCommand::DownloadFolder,
+            text("Dossier des téléchargements", "Downloads folder"),
+        ),
+        MenuEntry::Item(MenuCommand::Privacy, text("Bouclier", "Shields")),
+        MenuEntry::Item(
+            MenuCommand::SitePermissions,
+            text("Permissions des sites…", "Site permissions…"),
+        ),
+        MenuEntry::Item(
+            MenuCommand::CopyAddress,
+            format!("{}\tCtrl+Maj+C", text("Copier l’adresse", "Copy address")),
+        ),
+        MenuEntry::Separator,
+        MenuEntry::Item(MenuCommand::Settings, text("Paramètres", "Settings")),
+        MenuEntry::Item(
+            MenuCommand::ZoomReset,
+            format!("{}\tCtrl+0", text("Zoom 100 %", "Zoom 100%")),
+        ),
+        MenuEntry::Item(
+            MenuCommand::ImportBookmarks,
+            text("Importer des favoris…", "Import bookmarks…"),
+        ),
+        MenuEntry::Separator,
+        MenuEntry::Item(
+            MenuCommand::About,
+            text("\u{00c0} propos d'Open Kitten", "About Open Kitten"),
+        ),
+        MenuEntry::Item(MenuCommand::Quit, text("Quitter", "Quit")),
+    ]
 }
 
 /// Installs every per-tab event handler on one tab's renderer.
@@ -1773,15 +2704,25 @@ fn install_tab_handlers(
                     let _ = args.set_state(PermissionState::Deny);
                     return;
                 }
-                let site = url::Url::parse(&args.uri())
-                    .ok()
-                    .and_then(|url| url.host_str().map(str::to_owned))
-                    .unwrap_or_else(|| args.uri());
-                let allowed = prompt_permission(
-                    app.window.get().unwrap_or(std::ptr::null_mut()),
-                    &site,
-                    permission_label(args.kind()),
-                );
+                let origin = Permissions::normalize_origin(&args.uri());
+                let permission = permission_label(args.kind(), app.language.get());
+                let remembered = app.permissions.borrow().get(&origin, &permission);
+                let allowed = match remembered {
+                    Some(answer) => answer,
+                    None => {
+                        let answer = prompt_permission(
+                            app.window.get().unwrap_or(std::ptr::null_mut()),
+                            &origin,
+                            &permission,
+                            app.language.get(),
+                        );
+                        app.permissions
+                            .borrow_mut()
+                            .remember(&origin, &permission, answer);
+                        let _ = app.store.save_permissions(&app.permissions.borrow());
+                        answer
+                    }
+                };
                 let _ = args.set_state(if allowed {
                     PermissionState::Allow
                 } else {
@@ -1922,7 +2863,11 @@ fn install_tab_handlers(
                         true
                     }
                     (true, 0x54) => {
-                        app.open_tab("kitten://home");
+                        if shift_down() {
+                            app.reopen_closed_tab();
+                        } else {
+                            app.open_tab("kitten://home");
+                        }
                         true
                     }
                     (true, 0x57) => {
@@ -1930,7 +2875,76 @@ fn install_tab_handlers(
                         true
                     }
                     (true, 0x09) => {
-                        app.next_tab();
+                        if shift_down() {
+                            app.previous_tab();
+                        } else {
+                            app.next_tab();
+                        }
+                        true
+                    }
+                    (true, 0x31..=0x39) => {
+                        app.select_tab((key - 0x30) as usize);
+                        true
+                    }
+                    (true, 0x42) => {
+                        app.bookmarks_bar.set(!app.bookmarks_bar.get());
+                        app.layout();
+                        app.persist();
+                        true
+                    }
+                    (true, 0x4F) => {
+                        app.show_bookmarks();
+                        true
+                    }
+                    (true, 0xBC) => {
+                        app.show_settings();
+                        true
+                    }
+                    (false, 0x72) => {
+                        app.open_find_bar();
+                        true
+                    }
+                    (true, 0x49) => {
+                        if shift_down() {
+                            if let Some(target) = app.view_for(tab_id) {
+                                let _ = target.open_dev_tools_window();
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    (true, 0x43) => {
+                        if shift_down() {
+                            app.copy_address();
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    (true, 0x41) => {
+                        if shift_down() {
+                            app.show_tabs();
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    (true, 0x2E) => {
+                        if shift_down() {
+                            let hwnd = app.window.get().unwrap_or(std::ptr::null_mut());
+                            let question = ui_text(
+                                app.language.get(),
+                                "Effacer tout l’historique et les pages visitées de l’index local ?",
+                                "Clear the whole history and the visited pages from the local index?",
+                            );
+                            if confirm(hwnd, &question) {
+                                app.history.borrow_mut().clear();
+                                app.index.borrow_mut().forget_visits();
+                                app.persist();
+                                app.show_history();
+                            }
+                        }
                         true
                     }
                     (true, 0x4E) => {
@@ -2136,6 +3150,34 @@ fn main() -> windows_webview::Result<()> {
     if arguments.iter().any(|argument| argument == "--self-test") {
         std::process::exit(selfcheck::run());
     }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--version" || argument == "-V")
+    {
+        println!("Open Kitten {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--help" || argument == "-h")
+    {
+        println!(
+            "Open Kitten {}\n\
+             \n\
+             Usage: open-kitten [options]\n\
+             \n\
+             Options:\n\
+             \t--private             open a private window\n\
+             \t--search=<query>      open a local Kitten Search result page\n\
+             \t--self-test           run the headless checks and exit\n\
+             \t--ui-smoke-test       open the browser and exit after the first page\n\
+             \t--private-smoke-test  same, in private mode\n\
+             \t-V, --version         print the version\n\
+             \t-h, --help            print this help\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
     // Accounts decide which profile folder is used; the first account keeps the
     // historical `Default` folder, so existing data stays where it was.
     let root = data_dir();
@@ -2184,8 +3226,13 @@ fn main() -> windows_webview::Result<()> {
             .show_bookmarks_bar,
     );
     let app_slot: Rc<RefCell<Option<App>>> = Rc::new(RefCell::new(None));
+    let (screen_width, screen_height) = work_area();
+    let (window_width, window_height) = fitted_window_size(screen_width, screen_height);
+    stage(&format!(
+        "work area {screen_width}x{screen_height} — window {window_width}x{window_height}"
+    ));
     let window = Window::new("Open Kitten")
-        .size(1200, 800)
+        .size(window_width, window_height)
         .on_resize({
             let app_slot = app_slot.clone();
             move |width, height| {
@@ -2267,6 +3314,10 @@ fn main() -> windows_webview::Result<()> {
         history: Rc::new(RefCell::new(store.load_history())),
         bookmarks: Rc::new(RefCell::new(store.load_bookmarks())),
         downloads: Rc::new(RefCell::new(Vec::new())),
+        saved_downloads: Rc::new(RefCell::new(store.load_saved_downloads())),
+        closed: Rc::new(RefCell::new(Vec::new())),
+        permissions: Rc::new(RefCell::new(Permissions::load(&profile_dir))),
+        last_index_save: Rc::new(Cell::new(None)),
         index: Rc::new(RefCell::new(
             store.load_search_index().merged_with_bundled(),
         )),
@@ -2337,31 +3388,44 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_is_localized_and_keeps_stable_ids() {
-        let french = App::menu_entries(UiLanguage::French, "Principal");
+    fn the_menu_is_localized_and_lists_every_action_once() {
+        let french = menu_entries(UiLanguage::French, "Principal");
+        assert!(french.iter().any(
+            |entry| matches!(entry, MenuEntry::Header(label) if label.contains("Compte \u{00b7} Principal"))
+        ));
+        assert!(french.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item(MenuCommand::Accounts, label) if label.contains("Gérer les comptes")
+        )));
+        assert!(french.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item(MenuCommand::NewTab, label) if label.starts_with("Nouvel onglet\tCtrl+T")
+        )));
         assert!(french
             .iter()
-            .any(|(_, label)| label.contains("Gérer les comptes")));
-        assert!(french
+            .any(|entry| matches!(entry, MenuEntry::Separator)));
+
+        let english = menu_entries(UiLanguage::English, "Work");
+        assert!(english.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item(MenuCommand::Accounts, label) if label.contains("Manage accounts")
+        )));
+        assert!(english.iter().any(
+            |entry| matches!(entry, MenuEntry::Header(label) if label.contains("Account \u{00b7} Work"))
+        ));
+
+        // A popup maps its id back to an entry, so no action may be listed twice.
+        let mut actions: Vec<MenuCommand> = french
             .iter()
-            .any(|(_, label)| label.starts_with("Nouvel onglet\tCtrl+T")));
-        assert!(french
-            .iter()
-            .any(|(_, label)| label.contains("Compte · Principal")));
-        let english = App::menu_entries(UiLanguage::English, "Work");
-        assert!(english
-            .iter()
-            .any(|(_, label)| label.contains("Manage accounts")));
-        assert!(english
-            .iter()
-            .any(|(_, label)| label.contains("Account · Work")));
-        let mut ids: Vec<u32> = french
-            .iter()
-            .map(|(id, _)| *id)
-            .filter(|id| *id != 0)
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(command, _) => Some(*command),
+                _ => None,
+            })
             .collect();
-        ids.sort_unstable();
-        assert_eq!(ids, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, u32::MAX]);
+        let total = actions.len();
+        actions.sort();
+        actions.dedup();
+        assert_eq!(total, actions.len(), "each action is listed once");
     }
 
     #[test]

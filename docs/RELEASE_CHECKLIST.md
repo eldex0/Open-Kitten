@@ -4,12 +4,16 @@
 
 - `cargo test --manifest-path native/rust/Cargo.toml --workspace --locked` passes.
 - `cargo build --release --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten --locked` succeeds.
-- `open-kitten.exe --self-test` prints `12 of 12 checks passed` and exits 0.
+- `open-kitten.exe --self-test` prints `18 of 18 checks passed` and exits 0.
 - `WebView2Loader.dll` is beside the executable and the Evergreen runtime is
   detected by the self-test.
 - `--ui-smoke-test` and `--private-smoke-test` exit 0 on a machine with a desktop.
 - Manual pass: open two tabs, pin one, switch between them, close one with
-  middle-click.
+  middle-click, reopen it with `Ctrl+Shift+T`.
+- Manual pass: `Ctrl+1`…`Ctrl+9` select tabs, right-clicking a tab opens the
+  native tab menu, `Ctrl+Shift+A` lists open tabs.
+- Manual pass: history and bookmarks rows delete individually; downloads open,
+  reveal and clear from `kitten://downloads`.
 - Manual pass: scroll a page, switch tab and come back — position and
   back/forward history must be intact (each tab has its own renderer).
 - Manual pass: open 8 tabs and check that memory grows smoothly and no tab shows

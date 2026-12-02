@@ -12,6 +12,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Test the search connector port
+        run: cargo test --manifest-path kitten-search-rs/Cargo.toml
+      - name: Lint the Rust workspace
+        # Warnings are reported but not blocking yet: the baseline still has a
+        # few dozen style lints to clear before `-D warnings` can be enabled.
+        run: cargo clippy --manifest-path native/rust/Cargo.toml --workspace --all-targets
       - name: Test the Rust workspace
         run: cargo test --manifest-path native/rust/Cargo.toml --workspace --locked
       - name: Build the release browser

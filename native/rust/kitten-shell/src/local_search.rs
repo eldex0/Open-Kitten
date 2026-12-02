@@ -389,6 +389,40 @@ impl Index {
         true
     }
 
+    /// Forgets one visited page. Bundled entries and bookmarks are kept, and
+    /// `false` means the page was not an ordinary visit.
+    pub fn forget_visit(&mut self, url: &str) -> bool {
+        let Some(position) = self.position(url) else {
+            return false;
+        };
+        if self.documents[position].origin != Origin::Visited {
+            return false;
+        }
+        self.documents.remove(position);
+        self.rebuild();
+        true
+    }
+
+    /// Removes the bookmark mark from a page: it stays as a visited page when
+    /// it has been visited, and leaves the index otherwise.
+    pub fn forget_bookmark(&mut self, url: &str) -> bool {
+        let Some(position) = self.position(url) else {
+            return false;
+        };
+        if self.documents[position].origin != Origin::Bookmark {
+            return false;
+        }
+        if self.documents[position].visits == 0 {
+            self.documents.remove(position);
+            self.rebuild();
+        } else {
+            let mut document = self.documents[position].clone();
+            document.origin = Origin::Visited;
+            self.replace(position, document);
+        }
+        true
+    }
+
     /// Drops visited pages, keeping the bundled catalogue and bookmarks.
     pub fn forget_visits(&mut self) {
         self.documents

@@ -5,8 +5,11 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::downloads::safe_file_name;
 use crate::fetch::{evaluate_redirect, RedirectDecision, MAX_PAGE_BYTES, MAX_REDIRECTS};
+use crate::history::History;
 use crate::prefs::Preferences;
+use crate::profile::merge_bookmarks;
 use crate::search::{normalized_search_engine, search_endpoint};
 use crate::security::{is_tracking_host, strip_tracking_parameters};
 use crate::session::{Session, SessionTab, MAX_RESTORED_TABS};
@@ -139,6 +142,62 @@ pub fn pure_checks() -> Vec<Check> {
             && defaults.password_autosave
             && !defaults.prefer_safe_view,
         "kitten engine, session restore on, password autosave on",
+    ));
+
+    checks.push(check(
+        "the address bar refuses executable and local schemes",
+        resolve_input("javascript:alert(1)", "kitten").is_empty()
+            && resolve_input("data:text/html,x", "kitten").is_empty()
+            && resolve_input("mailto:a@b", "kitten").is_empty()
+            && resolve_input("localhost:3000", "kitten") == "http://localhost:3000",
+        "javascript:, data: and mailto: refused; loopback keeps plain http",
+    ));
+
+    checks.push(check(
+        "download names stay writable on Windows",
+        safe_file_name("https://example.org/CON") == "_CON"
+            && safe_file_name("https://example.org/report.") == "report"
+            && safe_file_name("https://example.org/archive.tar.gz") == "archive.tar.gz",
+        "device names and trailing dots fixed, extensions preserved",
+    ));
+
+    let mut history = History::default();
+    history.record("https://a.example/", "", "t");
+    let retitled = history.retitle("https://a.example/", "Titre");
+    let found = history.search("titre").len() == 1;
+    let removed = history.remove("https://a.example/");
+    checks.push(check(
+        "history entries can be retitled, searched and removed",
+        retitled && found && removed && history.is_empty(),
+        "late title update, filter and single-entry deletion",
+    ));
+
+    let mut bookmarks = vec!["https://a.example/".to_owned()];
+    let added = merge_bookmarks(
+        &mut bookmarks,
+        vec![
+            "https://a.example/".to_owned(),
+            "https://b.example/".to_owned(),
+        ],
+    );
+    checks.push(check(
+        "imported bookmarks never duplicate an existing one",
+        added == 1 && bookmarks.len() == 2,
+        "duplicate dropped, new bookmark appended",
+    ));
+
+    let mut permissions = crate::permissions::Permissions::default();
+    let remembered = permissions.remember("meet.example", "la caméra", true);
+    let stored = permissions.get("MEET.EXAMPLE", "la caméra") == Some(true);
+    let revoked = permissions.forget(0) && permissions.is_empty();
+    checks.push(check(
+        "site permissions are remembered per origin and revocable",
+        remembered
+            && stored
+            && revoked
+            && crate::permissions::Permissions::normalize_origin("https://A.Example/x")
+                == "a.example",
+        "host-keyed answers, case-insensitive lookup, revocation",
     ));
 
     checks

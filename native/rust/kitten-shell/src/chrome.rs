@@ -23,6 +23,8 @@ pub fn height(show_bookmarks: bool) -> i32 {
 /// One tab as the chrome renders it.
 pub struct TabView {
     pub title: String,
+    /// Full address, shown as a tooltip and used to mark secure tabs.
+    pub url: String,
     pub pinned: bool,
     pub active: bool,
 }
@@ -39,8 +41,10 @@ pub struct ChromeState<'a> {
     pub engine: &'a str,
     pub private: bool,
     pub downloads: usize,
-    /// Display name of the account in use.
-    pub account: &'a str,
+    /// Address-bar completions: bookmarks first, then recent history.
+    pub suggestions: &'a [String],
+    /// Page zoom factor; 1.0 hides the chip.
+    pub zoom: f64,
 }
 
 /// Serializes the chrome state (the single message type the chrome receives).
@@ -51,6 +55,7 @@ pub fn state_json(state: &ChromeState<'_>) -> String {
         .map(|tab| {
             json!({
                 "title": tab.title,
+                "url": tab.url,
                 "pinned": tab.pinned,
                 "active": tab.active,
             })
@@ -67,13 +72,14 @@ pub fn state_json(state: &ChromeState<'_>) -> String {
         "engine": state.engine,
         "private": state.private,
         "downloads": state.downloads,
-        "account": state.account,
+        "suggestions": state.suggestions,
+        "zoom": state.zoom,
     })
     .to_string()
 }
 
-/// Every label the chrome shows, keyed by its template token.
-const CHROME_LABELS: [(&str, &str, &str); 24] = [
+/// Every label the chrome template shows, keyed by its `%C_*%` token.
+const CHROME_LABELS: [(&str, &str, &str); 15] = [
     ("%C_BACK%", "Retour", "Back"),
     ("%C_FWD%", "Suivant", "Forward"),
     ("%C_RELOAD%", "Actualiser", "Reload"),
@@ -96,20 +102,7 @@ const CHROME_LABELS: [(&str, &str, &str); 24] = [
     ("%C_PREV%", "Précédent", "Previous"),
     ("%C_NEXT%", "Suivant", "Next"),
     ("%C_CLOSE%", "Fermer", "Close"),
-    ("%C_NEWTAB%", "Nouvel onglet", "New tab"),
-    (
-        "%C_PRIVATEWIN%",
-        "Nouvelle fenêtre privée",
-        "New private window",
-    ),
-    ("%C_HISTORY%", "Historique", "History"),
-    ("%C_DL%", "Téléchargements", "Downloads"),
-    ("%C_BOOKMARKS%", "Favoris", "Bookmarks"),
-    ("%C_SETTINGS%", "Paramètres", "Settings"),
-    ("%C_IMPORT%", "Importer des favoris…", "Import bookmarks…"),
-    ("%C_ABOUT%", "À propos d'Open Kitten", "About Open Kitten"),
-    ("%C_QUIT%", "Quitter", "Quit"),
-    ("%C_ACCOUNTS%", "Comptes", "Accounts"),
+    ("%C_SECURITY%", "Sécurité de la page", "Page security"),
 ];
 
 /// The chrome document, localized in `language`. `%ENGINE%` is replaced with
@@ -119,18 +112,23 @@ pub fn html(private: bool, engine_name: &str, language: UiLanguage) -> String {
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>chrome</title>
 <style>
 :root{--bg:#1b1d24;--bar:#20232b;--tab:#232630;--tab-on:#2c303b;--text:#eef0f6;
---muted:#98a0b3;--urlbar:#15171d;--border:#343846;--accent:#6b6bff;--warn:#fb542b}
+--muted:#98a0b3;--urlbar:#15171d;--border:#343846;--accent:#6b6bff;--warn:#fb542b;--ok:#5bd6a2}
 *{box-sizing:border-box;margin:0;padding:0;font-family:"Segoe UI",system-ui,sans-serif}
 html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);user-select:none}
 .chrome{display:flex;flex-direction:column;height:100vh}
-.tabs{display:flex;align-items:flex-end;height:38px;gap:3px;padding:0 6px;overflow:hidden;background:var(--bg)}
+.tabs{display:flex;align-items:flex-end;height:38px;gap:3px;padding:0 6px;overflow-x:auto;overflow-y:hidden;
+background:var(--bg);scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
 .tab{display:flex;align-items:center;gap:7px;height:31px;padding:0 8px 0 10px;border-radius:9px 9px 0 0;
 background:var(--tab);font-size:12.5px;cursor:default;max-width:190px;min-width:40px;color:var(--muted);flex:none}
 .tab.active{background:var(--tab-on);color:var(--text)}
+.tab.drop{outline:2px dashed var(--accent);outline-offset:-2px}
 .tab .dot{width:15px;height:15px;border-radius:4px;background:#4a4f61;color:#dfe3ee;font-size:9px;
 font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
 .tab .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
-.tab .x{width:17px;height:17px;border-radius:50%;text-align:center;line-height:16px;font-size:11px;flex:none}
+.tab .x{width:17px;height:17px;border-radius:50%;text-align:center;line-height:16px;font-size:11px;flex:none;
+opacity:0;transition:opacity .12s}
+.tab:hover .x,.tab.active .x{opacity:1}
 .tab .x:hover{background:rgba(255,255,255,.16)}
 .tab.pinned{min-width:38px;max-width:38px;justify-content:center;padding:0}
 .tab.pinned .t,.tab.pinned .x{display:none}
@@ -142,13 +140,14 @@ cursor:pointer;border:0;flex:none;line-height:1}
 border:1px solid rgba(251,84,43,.55);border-radius:999px;padding:3px 8px;margin:0 6px 6px 0;flex:none}
 .toolbar{display:flex;align-items:center;gap:2px;height:44px;padding:0 8px;background:var(--bar)}
 .nav{width:32px;height:32px;border-radius:7px;background:transparent;color:var(--text);font-size:16px;
-cursor:pointer;border:0;flex:none;display:flex;align-items:center;justify-content:center}
+cursor:pointer;border:0;flex:none;display:flex;align-items:center;justify-content:center;position:relative}
 .nav:hover{background:rgba(255,255,255,.09)}
 .nav:disabled{color:#5b6076;cursor:default}
 .nav.on{color:var(--accent)}
 .shield{position:relative}
-.shield .badge{position:absolute;top:-1px;right:-2px;min-width:15px;height:15px;border-radius:8px;
+.badge{position:absolute;top:-1px;right:-2px;min-width:15px;height:15px;border-radius:8px;
 background:var(--warn);color:#fff;font-size:9px;font-weight:700;line-height:15px;text-align:center;padding:0 3px}
+.shield .badge{position:absolute}
 .shield.off{color:#8a8fa3}
 .urlbar{flex:1;display:flex;align-items:center;gap:4px;height:33px;background:var(--urlbar);
 border:1px solid var(--border);border-radius:17px;padding:0 6px 0 13px;margin:0 7px}
@@ -159,12 +158,19 @@ border:1px solid var(--border);border-radius:17px;padding:0 6px 0 13px;margin:0 
 flex:none;color:var(--muted)}
 .ic:hover{background:rgba(255,255,255,.1);color:var(--text)}
 .ic.on{color:var(--warn)}
-.bookmarks{display:flex;align-items:center;gap:2px;height:30px;padding:0 8px;overflow:hidden;background:var(--bar);
-border-top:1px solid rgba(255,255,255,.04)}
+.sec{font-size:11px;cursor:default;color:var(--muted);width:18px}
+.sec.secure{color:var(--ok)}
+.sec.insecure{color:#ffb86b}
+.zoom{font-size:10px;font-weight:700;min-width:38px;width:auto;padding:0 6px;display:none}
+.zoom.on{display:inline-block;color:var(--accent);background:rgba(107,107,255,.12)}
+.bookmarks{display:flex;align-items:center;gap:2px;height:30px;padding:0 8px;overflow-x:auto;
+background:var(--bar);border-top:1px solid rgba(255,255,255,.04);scrollbar-width:none}
+.bookmarks::-webkit-scrollbar{display:none}
 .bm{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;
-padding:3px 9px;border-radius:6px;white-space:nowrap;max-width:190px;overflow:hidden;text-overflow:ellipsis}
+padding:3px 9px;border-radius:6px;white-space:nowrap;max-width:190px;overflow:hidden;text-overflow:ellipsis;flex:none}
 .bm:hover{background:rgba(255,255,255,.09);color:var(--text)}
-.bm .b{width:12px;height:12px;border-radius:3px;background:#4a4f61;flex:none}
+.bm .b{width:14px;height:14px;border-radius:4px;background:#4a4f61;color:#dfe3ee;font-size:8.5px;
+font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
 .findbar{position:absolute;right:14px;top:86px;display:none;align-items:center;gap:6px;
 background:#262a34;border:1px solid var(--border);border-radius:10px;padding:6px 8px;z-index:20;
 box-shadow:0 14px 34px rgba(0,0,0,.5)}
@@ -175,31 +181,37 @@ padding:5px 9px;color:var(--text);font-size:12.5px;outline:0}
 .findbar button{background:transparent;border:0;color:var(--muted);cursor:pointer;font-size:13px;
 width:22px;height:22px;border-radius:5px}
 .findbar button:hover{background:rgba(255,255,255,.1);color:var(--text)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:6px}
+@media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
+@media (forced-colors: active){.tab.active{border:1px solid ButtonText}.badge{forced-color-adjust:none}}
 </style></head><body>
 <div class="chrome">
-  <div class="tabs" id="tabs"></div>
+  <div class="tabs" id="tabs" role="tablist"></div>
   <div class="toolbar">
-    <button class="nav" id="back" title="%C_BACK% (Alt+←)">&#8592;</button>
-    <button class="nav" id="fwd" title="%C_FWD% (Alt+→)">&#8594;</button>
-    <button class="nav" id="reload" title="%C_RELOAD% (F5)">&#8635;</button>
-    <button class="nav" id="home" title="%C_HOME%">&#8962;</button>
+    <button class="nav" id="back" title="%C_BACK% (Alt+←)" aria-label="%C_BACK%">&#8592;</button>
+    <button class="nav" id="fwd" title="%C_FWD% (Alt+→)" aria-label="%C_FWD%">&#8594;</button>
+    <button class="nav" id="reload" title="%C_RELOAD% (F5)" aria-label="%C_RELOAD%">&#8635;</button>
+    <button class="nav" id="home" title="%C_HOME%" aria-label="%C_HOME%">&#8962;</button>
     <div class="urlbar">
-      <input id="url" placeholder="%C_PROMPT%" spellcheck="false">
-      <span class="ic" id="star" title="%C_STAR% (Ctrl+D)">&#9734;</span>
-      <span class="ic shield" id="shield" title="%C_SHIELD%"><span>&#9952;</span><b class="badge" id="badge" style="display:none">0</b></span>
+      <span class="sec" id="sec" title="%C_SECURITY%"></span>
+      <input id="url" placeholder="%C_PROMPT%" spellcheck="false" aria-label="%C_PROMPT%" list="suggestions" autocomplete="off">
+      <datalist id="suggestions"></datalist>
+      <span class="ic" id="star" title="%C_STAR% (Ctrl+D)" aria-label="%C_STAR%">&#9734;</span>
+      <span class="ic shield" id="shield" title="%C_SHIELD%" aria-label="%C_SHIELD%"><span>&#9952;</span><b class="badge" id="badge" style="display:none">0</b></span>
     </div>
-    <button class="nav" id="find" title="%C_FIND% (Ctrl+F)">&#9906;</button>
-    <button class="nav" id="downloads" title="%C_DOWNLOADS% (Ctrl+J)">&#8681;</button>
-    <button class="nav" id="menu-btn" title="%C_MENU%">&#9776;</button>
+    <span class="ic zoom" id="zoom" title="100%"></span>
+    <button class="nav" id="find" title="%C_FIND% (Ctrl+F)" aria-label="%C_FIND%">&#9906;</button>
+    <button class="nav" id="downloads" title="%C_DOWNLOADS% (Ctrl+J)" aria-label="%C_DOWNLOADS%">&#8681;<b class="badge" id="dlbadge" style="display:none">0</b></button>
+    <button class="nav" id="menu-btn" title="%C_MENU%" aria-label="%C_MENU%">&#9776;</button>
   </div>
   <div class="bookmarks" id="bookmarks"></div>
 </div>
-<div class="findbar" id="findbar">
-  <input id="findtext" placeholder="%C_FINDTEXT%" spellcheck="false">
-  <span class="cnt" id="findcount"></span>
-  <button id="findprev" title="%C_PREV% (Maj+Entrée)">&#8593;</button>
-  <button id="findnext" title="%C_NEXT% (Entrée)">&#8595;</button>
-  <button id="findclose" title="%C_CLOSE% (Échap)">&#10005;</button>
+<div class="findbar" id="findbar" role="search">
+  <input id="findtext" placeholder="%C_FINDTEXT%" spellcheck="false" aria-label="%C_FINDTEXT%">
+  <span class="cnt" id="findcount" aria-live="polite"></span>
+  <button id="findprev" title="%C_PREV% (Maj+Entrée)" aria-label="%C_PREV%">&#8593;</button>
+  <button id="findnext" title="%C_NEXT% (Entrée)" aria-label="%C_NEXT%">&#8595;</button>
+  <button id="findclose" title="%C_CLOSE% (Échap)" aria-label="%C_CLOSE%">&#10005;</button>
 </div>
 <script>
 function post(o){window.chrome.webview.postMessage(o)}
@@ -216,39 +228,71 @@ function render(s){
   (s.tabs||[]).forEach(function(t,i){
     var d=document.createElement('div');
     d.className='tab'+(t.pinned?' pinned':'')+(t.active?' active':'');
-    d.title=t.title;
-    d.innerHTML='<span class="dot">'+esc(t.pinned?'':'?')+'</span><span class="t">'+esc(t.title)+'</span><span class="x">&#10005;</span>';
-    d.querySelector('.dot').textContent=t.pinned?'\u2022':(t.title||'?').charAt(0).toUpperCase();
-    d.querySelector('.x').onclick=function(ev){ev.stopPropagation();post({cmd:'closetab',index:i})};
+    d.setAttribute('role','tab');
+    d.setAttribute('aria-selected',t.active?'true':'false');
+    d.title=t.url?t.title+'\n'+t.url:t.title;
+    d.innerHTML='<span class="dot"></span><span class="t">'+esc(t.title)+'</span><span class="x">&#10005;</span>';
+    d.querySelector('.dot').textContent=initial(t.url||t.title);
+    var x=d.querySelector('.x');
+    x.setAttribute('aria-label',T.close);
+    x.onclick=function(ev){ev.stopPropagation();post({cmd:'closetab',index:i})};
     d.onclick=function(){post({cmd:'switchtab',index:i})};
     d.onauxclick=function(ev){if(ev.button===1){ev.preventDefault();post({cmd:'closetab',index:i})}};
-    d.oncontextmenu=function(ev){ev.preventDefault();post({cmd:'pintab',index:i})};
+    d.oncontextmenu=function(ev){ev.preventDefault();post({cmd:'tabmenu',index:i})};
+    d.draggable=true;
+    d.ondragstart=function(ev){ev.dataTransfer.setData('text/plain',String(i));ev.dataTransfer.effectAllowed='move'};
+    d.ondragover=function(ev){ev.preventDefault();ev.dataTransfer.dropEffect='move';d.classList.add('drop')};
+    d.ondragleave=function(){d.classList.remove('drop')};
+    d.ondrop=function(ev){ev.preventDefault();ev.stopPropagation();d.classList.remove('drop');
+      var from=parseInt(ev.dataTransfer.getData('text/plain'),10);
+      if(!isNaN(from)&&from!==i)post({cmd:'movetab',from:from,to:i})};
     tabs.appendChild(d);
+    if(t.active&&d.scrollIntoView){d.scrollIntoView({block:'nearest',inline:'nearest'})}
   });
   var nt=document.createElement('button');nt.className='newtab';nt.innerHTML='+';nt.title=T.newtab;
+  nt.setAttribute('aria-label',T.newtab);
   nt.onclick=function(){post({cmd:'newtab'})};tabs.appendChild(nt);
   if(s.private){var sp=document.createElement('div');sp.className='spacer';tabs.appendChild(sp);
     var pv=document.createElement('span');pv.className='pill';pv.textContent=T.pill;tabs.appendChild(pv);}
   var u=document.getElementById('url');
   if(document.activeElement!==u)u.value=s.url||'';
+  var dl=document.getElementById('suggestions');
+  if(dl&&s.suggestions){dl.innerHTML='';(s.suggestions||[]).forEach(function(v){var o=document.createElement('option');o.value=v;dl.appendChild(o)})}
   var star=document.getElementById('star');
   star.innerHTML=s.bookmarked?'&#9733;':'&#9734;';
   star.className='ic'+(s.bookmarked?' on':'');
+  star.setAttribute('aria-pressed',s.bookmarked?'true':'false');
   var shield=document.getElementById('shield');
   shield.className='ic shield'+(s.protection?'':' off');
   var badge=document.getElementById('badge');
-  badge.textContent=s.blocked||0;
-  badge.style.display=(s.blocked||0)>0?'block':'none';
+  var blocked=s.blocked||0;
+  badge.textContent=blocked>99?'99+':blocked;
+  badge.style.display=blocked>0?'block':'none';
   var dl=document.getElementById('downloads');
   dl.className='nav'+(s.downloads?' on':'');
+  var dlb=document.getElementById('dlbadge');
+  var downloads=s.downloads||0;
+  dlb.textContent=downloads>99?'99+':downloads;
+  dlb.style.display=downloads>0?'block':'none';
+  var sec=document.getElementById('sec');
+  var url=s.url||'';
+  if(/^https:/i.test(url)){sec.textContent='\u{1F512}';sec.className='sec secure';sec.title=T.secure}
+  else if(/^http:/i.test(url)){sec.textContent='\u26A0';sec.className='sec insecure';sec.title=T.insecure}
+  else if(/^kitten:/i.test(url)){sec.textContent='';sec.className='sec';sec.title=T.internal}
+  else {sec.textContent='';sec.className='sec';sec.title=''}
+  var zoom=document.getElementById('zoom');
+  var factor=typeof s.zoom==='number'?s.zoom:1;
+  if(Math.abs(factor-1)>0.001){zoom.textContent=Math.round(factor*100)+'%';zoom.className='ic zoom on';zoom.title=T.zoomreset}
+  else {zoom.className='ic zoom';zoom.title=''}
   var bm=document.getElementById('bookmarks');bm.innerHTML='';
   if(s.bookmarks&&s.bookmarks.length){
     s.bookmarks.forEach(function(b){
       var a=document.createElement('div');
       a.className='bm';a.title=b;
-      a.innerHTML='<span class="b"></span><span>'+esc(host(b))+'</span>';
+      a.innerHTML='<span class="b">'+esc(initial(b))+'</span><span>'+esc(host(b))+'</span>';
       a.onclick=function(){post({cmd:'openbookmark',url:b})};
       a.onauxclick=function(ev){if(ev.button===1){ev.preventDefault();post({cmd:'openbookmarknew',url:b})}};
+      a.oncontextmenu=function(ev){ev.preventDefault();post({cmd:'bookmarkmenu',url:b})};
       bm.appendChild(a);
     });
   }
@@ -278,8 +322,13 @@ document.getElementById('home').onclick=function(){post({cmd:'home'})};
 document.getElementById('star').onclick=function(){post({cmd:'star'})};
 document.getElementById('shield').onclick=function(){post({cmd:'shield'})};
 document.getElementById('find').onclick=openFind;
-document.getElementById('downloads').onclick=function(){post({cmd:'menu',action:'downloads'})};
+document.getElementById('downloads').onclick=function(){post({cmd:'downloads'})};
+document.getElementById('zoom').onclick=function(){post({cmd:'zoomreset'})};
 document.getElementById('menu-btn').onclick=function(){post({cmd:'menu',action:'open'})};
+document.getElementById('tabs').addEventListener('wheel',function(ev){
+  if(Math.abs(ev.deltaY)<=Math.abs(ev.deltaX))return;
+  this.scrollLeft+=ev.deltaY;ev.preventDefault();
+},{passive:false});
 document.getElementById('url').addEventListener('keydown',function(ev){
   if(ev.key==='Enter'){post({cmd:'navigate',url:this.value})}
   if(ev.key==='Escape'){this.value=state.url||'';this.blur()}
@@ -307,8 +356,12 @@ document.addEventListener('keydown',function(ev){
         "pill": ui_text(language, "PRIVÉ", "PRIVATE"),
         "found": ui_text(language, "trouvé", "found"),
         "none": ui_text(language, "0 résultat", "no result"),
-        "account": ui_text(language, "Compte", "Account"),
         "newtab": ui_text(language, "Nouvel onglet", "New tab"),
+        "close": ui_text(language, "Fermer l’onglet", "Close tab"),
+        "secure": ui_text(language, "Connexion HTTPS sécurisée", "Secure HTTPS connection"),
+        "insecure": ui_text(language, "Connexion non chiffrée (HTTP)", "Unencrypted connection (HTTP)"),
+        "internal": ui_text(language, "Page interne Open Kitten", "Open Kitten internal page"),
+        "zoomreset": ui_text(language, "Zoom — cliquer pour revenir à 100 %", "Zoom — click to reset to 100%"),
     })
     .to_string();
     page = page
@@ -328,9 +381,10 @@ document.addEventListener('keydown',function(ev){
 mod tests {
     use super::*;
 
-    fn tab(title: &str, pinned: bool, active: bool) -> TabView {
+    fn tab(title: &str, url: &str, pinned: bool, active: bool) -> TabView {
         TabView {
             title: title.to_owned(),
+            url: url.to_owned(),
             pinned,
             active,
         }
@@ -348,7 +402,10 @@ mod tests {
 
     #[test]
     fn state_serializes_every_field_the_chrome_uses() {
-        let tabs = vec![tab("kitten.example", false, true), tab("Pin", true, false)];
+        let tabs = vec![
+            tab("kitten.example", "https://kitten.example/", false, true),
+            tab("Pin", "https://pin.example/", true, false),
+        ];
         let bookmarks = vec!["https://a.example/".to_owned()];
         let json = state_json(&ChromeState {
             tabs: &tabs,
@@ -361,7 +418,8 @@ mod tests {
             engine: "Kitten Search",
             private: true,
             downloads: 1,
-            account: "Principal",
+            suggestions: &["https://kitten.example/".to_owned()],
+            zoom: 1.25,
         });
         for key in [
             "\"tabs\"",
@@ -374,12 +432,14 @@ mod tests {
             "\"engine\"",
             "\"private\"",
             "\"downloads\"",
-            "\"account\"",
+            "\"zoom\":1.25",
         ] {
             assert!(json.contains(key), "missing {key} in {json}");
         }
         assert!(json.contains("\"pinned\":true"));
         assert!(json.contains("\"active\":true"));
+        assert!(json.contains("\"url\":\"https://pin.example/\""));
+        assert!(json.contains("\"suggestions\""));
     }
 
     #[test]
@@ -397,7 +457,34 @@ mod tests {
             !page.contains("querySelectorAll('.mi')"),
             "no clipped dropdown"
         );
+        assert!(
+            !page.contains("Importer des favoris"),
+            "menu items stay in the native popup"
+        );
         assert!(page.contains("window.chrome.webview"));
+    }
+
+    #[test]
+    fn chrome_exposes_security_zoom_and_accessible_labels() {
+        let page = html(false, "Kitten Search", UiLanguage::French);
+        assert!(page.contains("id=\"sec\""), "security chip");
+        assert!(page.contains("HTTPS sécurisée"), "secure tooltip");
+        assert!(page.contains("non chiffrée"), "insecure tooltip");
+        assert!(page.contains("id=\"zoom\""), "zoom chip");
+        assert!(page.contains("cmd:'zoomreset'"), "zoom chip resets");
+        assert!(page.contains("role=\"tablist\""), "tab strip semantics");
+        assert!(
+            page.contains("aria-label=\"Retour\""),
+            "labelled back button"
+        );
+        assert!(page.contains("aria-live"), "find results are announced");
+        assert!(page.contains("prefers-reduced-motion"), "motion preference");
+        assert!(page.contains("99+"), "badges stay readable");
+        assert!(page.contains("cmd:'tabmenu'"), "tabs open a context menu");
+        assert!(page.contains("draggable=true"), "tabs can be reordered");
+        assert!(page.contains("cmd:'movetab'"), "drop posts a move");
+        assert!(page.contains("cmd:'bookmarkmenu'"), "bookmarks open a menu");
+        assert!(page.contains("id=\"suggestions\""), "address completions");
     }
 
     #[test]
@@ -411,28 +498,6 @@ mod tests {
         assert!(german.contains("Zur\u{00fc}ck"), "translated back button");
         assert!(german.contains("Neu laden"), "translated reload button");
         assert!(!german.contains("Actualiser"));
-    }
-
-    #[test]
-    fn the_chrome_shows_the_active_account() {
-        let tabs: Vec<TabView> = Vec::new();
-        let bookmarks: Vec<String> = Vec::new();
-        let json = state_json(&ChromeState {
-            tabs: &tabs,
-            url: "",
-            bookmarked: false,
-            protection: true,
-            blocked: 0,
-            bookmarks: &bookmarks,
-            safe_view: false,
-            engine: "Kitten Search",
-            private: false,
-            downloads: 0,
-            account: "Travail",
-        });
-        assert!(json.contains("\"account\":\"Travail\""), "{json}");
-        // The menu is a native popup now, so the chrome no longer embeds one.
-        assert!(!html(false, "Kitten Search", UiLanguage::French).contains("id=\"menu\""));
     }
 
     #[test]

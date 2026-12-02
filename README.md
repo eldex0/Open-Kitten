@@ -21,8 +21,14 @@ Interface (HTML/CSS chrome rendered in its own WebView2 view):
 - **Shields** button with a per-tab counter of blocked tracker requests.
 - Bookmark bar that can be shown or hidden (setting is persisted).
 - Find bar (`Ctrl+F`) with next/previous and a found/not-found indicator.
-- Menu: accounts, new tab, new private window, history, downloads, bookmarks,
-  settings, bookmark import, about, quit.
+- Menu: accounts, new tab, reopen closed tab, duplicate tab, new private
+  window, history, downloads, bookmarks, local index, tab search, downloads
+  folder, shields, settings, zoom reset, bookmark import, about, quit.
+- Reopen the last closed tab (`Ctrl+Shift+T`), search open tabs on
+  `kitten://tabs` (`Ctrl+Shift+A`), duplicate or close other tabs from a native
+  tab context menu, and jump to a tab with `Ctrl+1`…`Ctrl+9`.
+- A security chip shows HTTPS or plain HTTP, a zoom chip appears away from
+  100 %, and the downloads button carries a count.
 
 Behaviour:
 
@@ -57,17 +63,28 @@ Behaviour:
 - Downloads go to your `Downloads` folder with a collision-free file name and a
   `kitten://downloads` page showing size and state for the session.
 - Site permissions (camera, microphone, location, notifications, clipboard,
-  files) always ask with a native dialog and are never silently remembered.
+  files) ask with a localized native dialog. The explicit answer is remembered
+  per site in the profile and can be revoked on `kitten://permissions`; nothing
+  is inferred or shared.
+- History and bookmarks can be pruned entry by entry; downloads are kept across
+  sessions and can be opened, revealed in Explorer or cleared from
+  `kitten://downloads`.
+- Tabs can be dragged to reorder them; the address bar completes from bookmarks
+  and history; the new tab page lists recent pages; `kitten://tabs` searches
+  open tabs.
+- Profile files are written through a temporary file and a `.bak` copy is kept,
+  so a crash mid-write costs one update instead of the whole profile.
 
 ## Known limitations (read before using it as a daily driver)
 
-- No tab drag-reordering, tab search, tab groups or vertical tabs.
+- No tab groups or vertical tabs.
 - Each tab keeps its own Chromium renderer, so memory grows with open tabs.
 - There is no updater and no signed release feed; build from source.
 - No extension manager UI (WebView2 extensions are disabled intentionally).
 - Kitten Safe View is a reduced reading mode, not a security boundary; see
   `SECURITY.md`.
-- Downloads are tracked for the current session only.
+- Downloads are listed from `downloads.json` and survive a restart; there is
+  no pause/resume.
 
 ## Build, test and run
 
@@ -82,7 +99,7 @@ native/rust/target/release/open-kitten.exe
 Verification that works without a desktop (used by CI):
 
 ```powershell
-native/rust/target/release/open-kitten.exe --self-test   # 13 checks, exit 0 on success
+native/rust/target/release/open-kitten.exe --self-test   # 18 checks, exit 0 on success
 ```
 
 `--self-test` checks the URL policy, tracker matching, tracking-parameter

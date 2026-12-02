@@ -12,7 +12,9 @@ pub mod local_search;
 pub mod localization;
 pub mod net;
 pub mod pages;
+pub mod permissions;
 pub mod policy;
+pub mod presenter;
 pub mod prefs;
 pub mod profile;
 pub mod reader;
@@ -26,7 +28,9 @@ pub mod tab;
 pub mod url_input;
 
 pub use accounts::{Account, Accounts, ACCOUNTS_FILE, FIRST_DIR, MAX_ACCOUNTS};
-pub use downloads::{downloads_page, human_size, safe_file_name, unique_path, DownloadRow};
+pub use downloads::{
+    downloads_page, human_size, safe_file_name, unique_path, DownloadRow, SavedDownload,
+};
 pub use fetch::{
     evaluate_redirect, is_supported_content_type, page_too_large, validate_page, FetchError,
     RedirectDecision, MAX_PAGE_BYTES, MAX_REDIRECTS,
@@ -39,14 +43,16 @@ pub use local_search::{
 pub use localization::{language_code, language_from_code, language_name, ui_text, UiLanguage};
 pub use net::{fetch_safe_view, resolve_redirect_target};
 pub use pages::{
-    accounts_page, bookmarks_page, error_page, history_page, home_page, index_page, privacy_page,
-    search_page, settings_page,
+    accounts_page, bookmarks_page, error_page, history_page, home_page, index_page,
+    permissions_page, privacy_page, search_page, settings_page, tabs_page,
 };
+pub use permissions::{PermissionEntry, Permissions};
+pub use presenter::{bitmap_info_header, to_bgra_top_down, to_dib_bottom_up};
 pub use policy::{evaluate_navigation, evaluate_resource, NavigationDecision};
 pub use prefs::{normalized_zoom, Preferences, ZOOM_CHOICES};
 pub use profile::{
-    extract_urls, import_bookmarks, ExportedPreferences, ExportedProfile, PROFILE_FORMAT,
-    PROFILE_VERSION,
+    extract_urls, import_bookmarks, merge_bookmarks, ExportedPreferences, ExportedProfile,
+    PROFILE_FORMAT, PROFILE_VERSION,
 };
 pub use reader::reader_html;
 pub use safe_view::{collect_css, simplify, SafeViewPage};

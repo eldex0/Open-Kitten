@@ -4,8 +4,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::downloads::SavedDownload;
 use crate::history::History;
 use crate::local_search::Index;
+use crate::permissions::Permissions;
 use crate::prefs::Preferences;
 use crate::session::Session;
 
@@ -15,6 +17,8 @@ const HISTORY_FILE: &str = "history.json";
 const BOOKMARKS_FILE: &str = "bookmarks.json";
 const SESSION_FILE: &str = "session.json";
 const SEARCH_INDEX_FILE: &str = "search-index.json";
+const PERMISSIONS_FILE: &str = "permissions.json";
+const SAVED_DOWNLOADS_FILE: &str = "downloads.json";
 
 /// A per-profile persistence store.
 #[derive(Debug, Clone)]
@@ -34,15 +38,36 @@ impl Store {
         self.dir.join(name)
     }
 
+    /// The profile folder this store writes to (shown in settings).
+    pub fn directory(&self) -> &Path {
+        &self.dir
+    }
+
     fn read<T: serde::de::DeserializeOwned>(&self, name: &str) -> Option<T> {
-        let data = fs::read(self.path(name)).ok()?;
-        serde_json::from_slice(&data).ok()
+        // The previous copy is kept as `.bak`, so a half-written or corrupt
+        // file degrades into one lost update instead of an empty profile.
+        for candidate in [self.path(name), self.path(&format!("{name}.bak"))] {
+            if let Ok(data) = fs::read(candidate) {
+                if let Ok(value) = serde_json::from_slice(&data) {
+                    return Some(value);
+                }
+            }
+        }
+        None
     }
 
     fn write<T: serde::Serialize>(&self, name: &str, value: &T) -> std::io::Result<()> {
         fs::create_dir_all(&self.dir)?;
         let data = serde_json::to_vec_pretty(value).expect("serialization cannot fail");
-        fs::write(self.path(name), data)
+        let target = self.path(name);
+        let temporary = self.path(&format!("{name}.tmp"));
+        let backup = self.path(&format!("{name}.bak"));
+        fs::write(&temporary, data)?;
+        if target.exists() {
+            let _ = fs::remove_file(&backup);
+            let _ = fs::rename(&target, &backup);
+        }
+        fs::rename(&temporary, &target)
     }
 
     pub fn load_prefs(&self) -> Preferences {
@@ -88,6 +113,24 @@ impl Store {
     pub fn save_search_index(&self, index: &Index) -> std::io::Result<()> {
         self.write(SEARCH_INDEX_FILE, index)
     }
+
+    /// Remembered per-site permission decisions.
+    pub fn load_permissions(&self) -> Permissions {
+        self.read(PERMISSIONS_FILE).unwrap_or_default()
+    }
+
+    pub fn save_permissions(&self, permissions: &Permissions) -> std::io::Result<()> {
+        self.write(PERMISSIONS_FILE, permissions)
+    }
+
+    /// Downloads kept across sessions (newest first).
+    pub fn load_saved_downloads(&self) -> Vec<SavedDownload> {
+        self.read(SAVED_DOWNLOADS_FILE).unwrap_or_default()
+    }
+
+    pub fn save_saved_downloads(&self, downloads: &[SavedDownload]) -> std::io::Result<()> {
+        self.write(SAVED_DOWNLOADS_FILE, &downloads)
+    }
 }
 
 #[cfg(test)]
@@ -116,6 +159,28 @@ mod tests {
 
         assert_eq!(store.load_prefs(), prefs);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_corrupt_file_falls_back_to_the_previous_copy() {
+        let dir = temp_dir("recovery");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir);
+        store
+            .save_bookmarks(&["https://a.example/".to_owned()])
+            .unwrap();
+        store
+            .save_bookmarks(&["https://b.example/".to_owned()])
+            .unwrap();
+        assert_eq!(store.load_bookmarks(), vec!["https://b.example/"]);
+        std::fs::write(store.path(BOOKMARKS_FILE), b"{not json").unwrap();
+        assert_eq!(
+            store.load_bookmarks(),
+            vec!["https://a.example/"],
+            "the previous copy is still readable"
+        );
+        assert!(!store.path("bookmarks.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

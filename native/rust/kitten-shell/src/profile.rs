@@ -55,6 +55,19 @@ impl ExportedProfile {
     }
 }
 
+/// Appends `incoming` to `existing`, preserving order and dropping URLs that
+/// are already bookmarked. Returns how many bookmarks were added.
+pub fn merge_bookmarks(existing: &mut Vec<String>, incoming: Vec<String>) -> usize {
+    let mut added = 0;
+    for url in incoming {
+        if !existing.iter().any(|known| known == &url) {
+            existing.push(url);
+            added += 1;
+        }
+    }
+    added
+}
+
 /// Filters and deduplicates imported bookmark URLs, mirroring `import_profile`.
 pub fn import_bookmarks(urls: &[String]) -> Vec<String> {
     let mut bookmarks: Vec<String> = Vec::new();
@@ -131,6 +144,22 @@ mod tests {
         let mut profile = sample();
         profile.version = 2;
         assert!(!profile.is_valid());
+    }
+
+    #[test]
+    fn merging_bookmarks_never_duplicates_an_existing_one() {
+        let mut existing = vec!["https://a.example/".to_owned()];
+        let added = merge_bookmarks(
+            &mut existing,
+            vec![
+                "https://a.example/".to_owned(),
+                "https://b.example/".to_owned(),
+                "https://b.example/".to_owned(),
+            ],
+        );
+        assert_eq!(added, 1);
+        assert_eq!(existing, vec!["https://a.example/", "https://b.example/"]);
+        assert_eq!(merge_bookmarks(&mut existing, Vec::new()), 0);
     }
 
     #[test]

@@ -146,7 +146,11 @@ fn append_text(
     if *node_count >= MAXIMUM_NODES {
         return false;
     }
-    let text = if decode { decode_entities(&value) } else { value };
+    let text = if decode {
+        decode_entities(&value)
+    } else {
+        value
+    };
     let index = arena.len();
     arena.push(RawNode {
         node_type: NodeType::Text,
@@ -234,7 +238,11 @@ fn materialize(arena: &[RawNode], index: usize) -> Node {
         name: raw.name.clone(),
         text: raw.text.clone(),
         attributes: raw.attributes.clone(),
-        children: raw.children.iter().map(|&c| materialize(arena, c)).collect(),
+        children: raw
+            .children
+            .iter()
+            .map(|&c| materialize(arena, c))
+            .collect(),
     }
 }
 
@@ -324,7 +332,9 @@ pub fn parse_html(source: &str) -> Document {
             continue;
         }
         let end = tag_end(source, opening + 1);
-        let Some(end) = end else { break; };
+        let Some(end) = end else {
+            break;
+        };
         let mut inside = slice(source, opening + 1, end);
         position = end + 1;
         inside = inside
@@ -400,6 +410,24 @@ pub fn parse_html(source: &str) -> Document {
         root: Some(root),
         title,
     }
+}
+
+/// Returns the concatenated text of every `<style>` element, which is the
+/// stylesheet the paint layer applies.
+pub fn collect_style_text(root: Option<&Node>) -> String {
+    fn walk(node: &Node, output: &mut String) {
+        if node.node_type == NodeType::Element && node.name == "style" {
+            output.push_str(&text_content(node));
+        }
+        for child in &node.children {
+            walk(child, output);
+        }
+    }
+    let mut output = String::new();
+    if let Some(root) = root {
+        walk(root, &mut output);
+    }
+    output
 }
 
 /// Returns the concatenated text content of `node` and its descendants.

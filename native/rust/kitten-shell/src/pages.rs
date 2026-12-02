@@ -47,33 +47,55 @@ f.addEventListener('submit',function(e){var i=f.querySelector('input[name=q]');
 if(!i)return;e.preventDefault();window.chrome.webview.postMessage({cmd:'search',q:i.value})})})();
 </script>"#;
 
-const PAGE_STYLE: &str = r#":root{color-scheme:dark}
+const PAGE_STYLE: &str = r#":root{color-scheme:dark;--bg:#0b0c1a;--surface:#19192b;--text:#fbfaff;
+--muted:#c1c3d6;--border:rgba(222,219,255,.17);--purple:#9164ed;--bright:#c6b0ff;--orange:#ffb567;
+--green:#a4ffdc;
+--glass:linear-gradient(135deg,rgba(184,164,250,.14),rgba(207,220,247,.05) 42%,rgba(114,223,201,.09));
+--edge:inset 0 1px 0 rgba(250,246,255,.24),inset 0 -1px 0 rgba(163,232,223,.09);
+--shadow:0 24px 70px rgba(3,5,16,.32)}
 *{box-sizing:border-box}
-body{margin:0;background:#101116;color:#eef0f6;font-family:"Segoe UI",Inter,Arial,sans-serif;line-height:1.5}
-a{color:#aab1ff;text-decoration:none}a:hover{text-decoration:underline}
-.wrap{width:min(820px,92vw);margin:0 auto;padding:32px 0 64px}
-.back{color:#8f97ab;font-size:13px}
-h1{font-size:26px;margin:14px 0 4px;letter-spacing:-.4px}
-.lead{color:#a7aec0;margin:0 0 22px;font-size:14px}
-.card{background:#191c24;border:1px solid #2b3040;border-radius:14px;padding:18px 20px;margin:12px 0}
-.card h2{font-size:14px;margin:0 0 10px;color:#cdd3e2;text-transform:uppercase;letter-spacing:.6px}
-.card p{margin:0;color:#aeb5c6;font-size:13.5px}
-.opt{display:inline-flex;align-items:center;gap:6px;margin:3px 6px 3px 0;padding:7px 12px;border-radius:9px;
-background:#20242e;color:#dfe3ec;border:1px solid #2f3546;font-size:13px}
-.opt:hover{border-color:#4c5378;text-decoration:none}
-.opt.on{background:#2a2f52;border-color:#6b6bff;color:#fff}
-.tag{font-size:10px;font-weight:700;letter-spacing:.5px;color:#0f1015;background:#8b93ff;border-radius:999px;padding:2px 6px}
-.server{font-size:12px;color:#7f879b;word-break:break-all}
-.row{padding:12px 0;border-bottom:1px solid #262b38}
+body{margin:0;min-height:100vh;color:var(--text);line-height:1.5;
+font-family:Geist,ui-sans-serif,system-ui,"Segoe UI",sans-serif;
+background:
+radial-gradient(ellipse at 87% 14%,rgba(78,196,177,.20),transparent 32rem),
+radial-gradient(ellipse at 14% 0%,rgba(138,82,226,.31),transparent 44rem),
+radial-gradient(ellipse at 11% 61%,rgba(107,66,192,.19),transparent 52rem),
+linear-gradient(150deg,#161129,var(--bg) 42%,#101c27)}
+a{color:var(--bright);text-decoration:none}a:hover{text-decoration:underline}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--green);outline-offset:3px}
+.wrap{width:min(820px,92vw);margin:0 auto;padding:40px 0 64px}
+.back{color:var(--muted);font-size:13px;font-weight:650}
+h1{font-size:30px;margin:14px 0 6px;letter-spacing:-.05em;
+background:linear-gradient(109deg,#e1ccff 3%,#baa6ff 49%,#aaf2da 100%);
+-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{color:var(--muted);margin:0 0 22px;font-size:14.5px}
+.card{background:var(--glass),rgba(17,18,35,.63);border:1px solid var(--border);border-radius:22px;
+padding:20px 22px;margin:14px 0;box-shadow:var(--edge),var(--shadow);
+-webkit-backdrop-filter:blur(22px) saturate(135%);backdrop-filter:blur(22px) saturate(135%)}
+.card h2{font-size:12px;margin:0 0 10px;color:var(--bright);text-transform:uppercase;letter-spacing:.13em}
+.card p{margin:0;color:var(--muted);font-size:13.5px}
+.opt{display:inline-flex;align-items:center;gap:6px;margin:3px 6px 3px 0;padding:8px 14px;border-radius:999px;
+background:rgba(255,255,255,.04);color:var(--text);border:1px solid var(--border);font-size:13px;
+transition:border-color .2s ease,background .2s ease}
+.opt:hover{border-color:rgba(198,176,255,.5);background:rgba(198,176,255,.1);text-decoration:none}
+.opt.on{background:rgba(145,100,237,.2);border-color:var(--purple);color:#fff}
+.tag{font-size:10px;font-weight:800;letter-spacing:.04em;color:#201733;background:var(--bright);border-radius:999px;padding:2px 7px}
+.server{font-size:12px;color:var(--muted);word-break:break-all}
+.row{padding:12px 0;border-bottom:1px solid rgba(222,219,255,.1)}
 .row:last-child{border-bottom:0}
-.hint{font-size:12px;color:#7f879b}
+.hint{font-size:12px;color:rgba(193,195,214,.72)}
 .new{display:flex;gap:8px;margin-top:4px}
-.new input{flex:1;background:#12141b;border:1px solid #2f3546;border-radius:9px;color:#fff;padding:9px 12px;font-size:13px;outline:0}
-.new button{border:0;border-radius:9px;background:#6b6bff;color:#fff;font-weight:700;font-size:13px;padding:9px 16px;cursor:pointer}
+.new input{flex:1;background:var(--bg);border:1px solid var(--border);border-radius:999px;color:#fff;
+padding:10px 16px;font-size:13px;outline:0}
+.new input:focus{border-color:var(--purple)}
+.new button{border:0;border-radius:999px;color:#201733;font-weight:780;font-size:13px;padding:10px 18px;
+cursor:pointer;background:linear-gradient(145deg,#efe5ff,#c0a7f2 65%,#a5e3d8);
+box-shadow:var(--edge),0 10px 24px rgba(126,91,214,.28)}
 .langs{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;width:min(700px,92vw);margin-top:24px}
-.langs a{font-size:12px;color:#8f97ab;padding:3px 9px;border-radius:999px;border:1px solid #2b3040}
-.langs a:hover{color:#fff;text-decoration:none}
-.langs a.on{color:#fff;border-color:#6b6bff;background:#232747}"#;
+.langs a{font-size:12px;color:var(--muted);padding:4px 11px;border-radius:999px;border:1px solid var(--border);
+background:rgba(255,255,255,.03)}
+.langs a:hover{color:#fff;border-color:rgba(198,176,255,.48);text-decoration:none}
+.langs a.on{color:#fff;border-color:var(--purple);background:rgba(145,100,237,.22)}"#;
 
 /// Builds the new-tab page. The selected engine is the hero of the page.
 pub fn home_page(
@@ -221,34 +243,59 @@ pub fn home_page(
     template(
         r#"<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Open Kitten</title><style>
-:root{color-scheme:dark}
+:root{color-scheme:dark;--bg:#0b0c1a;--text:#fbfaff;--muted:#c1c3d6;--border:rgba(222,219,255,.17);
+--purple:#9164ed;--bright:#c6b0ff;--orange:#ffb567;--green:#a4ffdc;
+--glass:linear-gradient(135deg,rgba(184,164,250,.14),rgba(207,220,247,.05) 42%,rgba(114,223,201,.09));
+--edge:inset 0 1px 0 rgba(250,246,255,.24),inset 0 -1px 0 rgba(163,232,223,.09);
+--shadow:0 24px 70px rgba(3,5,16,.32)}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:#0e0f14;color:#f3f5fb;font-family:"Segoe UI",Inter,Arial,sans-serif;overflow:auto}
-body:before{content:"";position:fixed;inset:0;pointer-events:none;
-background:radial-gradient(60% 45% at 50% -8%,rgba(107,107,255,.28),transparent 70%),
-radial-gradient(38% 32% at 88% 88%,rgba(251,84,43,.12),transparent 70%)}
+body{margin:0;min-height:100vh;color:var(--text);overflow:auto;line-height:1.5;
+font-family:Geist,ui-sans-serif,system-ui,"Segoe UI",sans-serif;
+background:
+radial-gradient(ellipse at 87% 14%,rgba(78,196,177,.20),transparent 32rem),
+radial-gradient(ellipse at 14% 0%,rgba(138,82,226,.31),transparent 44rem),
+radial-gradient(ellipse at 11% 61%,rgba(107,66,192,.19),transparent 52rem),
+linear-gradient(150deg,#161129,var(--bg) 42%,#101c27)}
 .page{position:relative;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:11vh 6vw 4vh}
-h1{font-size:34px;letter-spacing:-1.2px;margin:0}
-.sub{margin:6px 0 30px;color:#a6adc0;font-size:14px;text-align:center;max-width:660px}
-form{width:min(700px,92vw);display:flex;gap:8px;background:#1b1e27;border:1px solid #3b3f52;border-radius:16px;padding:6px 6px 6px 18px;box-shadow:0 20px 50px rgba(0,0,0,.4)}
-input{flex:1;background:transparent;border:0;outline:0;color:#fff;font-size:16px;padding:12px 4px}
-input::placeholder{color:#8d94a7}
-button{border:0;border-radius:11px;background:#6b6bff;color:#fff;font-weight:700;font-size:14px;padding:12px 20px;cursor:pointer}
-button:hover{background:#7f7fff}
-.grid{display:grid;grid-template-columns:repeat(3,minmax(150px,1fr));gap:11px;width:min(700px,92vw);margin-top:26px}
-.tile{display:flex;flex-direction:column;gap:3px;padding:14px 16px;border-radius:13px;background:rgba(26,29,38,.9);
-border:1px solid #2b3040;color:#eef0f6;font-size:13.5px}
-.tile:hover{border-color:#6b6bff;text-decoration:none;transform:translateY(-1px)}
-.tile strong{font-weight:650}
-.tile span{color:#969eb2;font-size:12px}
-.note{width:min(700px,92vw);margin-top:auto;padding-top:34px;color:#7e869a;font-size:12px;text-align:center}
-.note b{color:#aab1ff;font-weight:600}
+h1{font-size:38px;letter-spacing:-.06em;margin:0;font-weight:780;
+background:linear-gradient(109deg,#e1ccff 3%,#baa6ff 49%,#aaf2da 100%);
+-webkit-background-clip:text;background-clip:text;color:transparent}
+.sub{margin:8px 0 30px;color:var(--muted);font-size:14px;text-align:center;max-width:660px}
+form{width:min(700px,92vw);display:flex;gap:8px;border:1px solid var(--border);border-radius:999px;
+padding:6px;background:var(--glass),rgba(17,18,35,.63);box-shadow:var(--edge),var(--shadow);
+-webkit-backdrop-filter:blur(22px) saturate(135%);backdrop-filter:blur(22px) saturate(135%)}
+form:focus-within{border-color:var(--purple);box-shadow:0 0 0 3px rgba(145,100,237,.2),var(--edge),var(--shadow)}
+input{flex:1;background:transparent;border:0;outline:0;color:#fff;font-size:16px;padding:12px 18px}
+input::placeholder{color:var(--muted)}
+button{border:0;border-radius:999px;color:#201733;font-weight:780;font-size:14px;padding:12px 22px;
+cursor:pointer;background:linear-gradient(145deg,#efe5ff,#c0a7f2 65%,#a5e3d8);
+box-shadow:var(--edge),0 10px 24px rgba(126,91,214,.28);transition:transform .2s ease}
+button:hover{transform:translateY(-1px)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(150px,1fr));gap:12px;width:min(700px,92vw);margin-top:28px}
+.tile{display:flex;flex-direction:column;gap:3px;padding:15px 17px;border-radius:18px;
+background:rgba(25,25,43,.55);border:1px solid var(--border);color:var(--text);font-size:13.5px;
+box-shadow:inset 0 1px 0 rgba(250,246,255,.06);
+transition:transform .25s ease,border-color .25s ease,background .25s ease}
+.tile:hover{border-color:rgba(198,176,255,.48);background:rgba(35,35,56,.75);text-decoration:none;
+transform:translateY(-2px)}
+.tile strong{font-weight:680}
+.tile span{color:var(--muted);font-size:12px}
+.note{width:min(700px,92vw);margin-top:auto;padding-top:34px;color:rgba(193,195,214,.72);
+font-size:12px;text-align:center}
+.note b{color:var(--bright);font-weight:650}
 .recent-wrap{width:min(700px,92vw);margin-top:18px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
-.recent-title{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:#6f7789;width:100%}
-.recent{font-size:12px;color:#aab1ff;background:rgba(107,107,255,.1);border:1px solid #2f3546;
-border-radius:999px;padding:4px 11px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.recent:hover{border-color:#6b6bff;text-decoration:none}
-@media(max-width:640px){.grid{grid-template-columns:1fr 1fr}h1{font-size:28px}}
+.recent-title{font-size:11px;letter-spacing:.13em;text-transform:uppercase;color:rgba(193,195,214,.7);
+width:100%}
+.recent{font-size:12px;color:var(--bright);background:rgba(145,100,237,.12);border:1px solid var(--border);
+border-radius:999px;padding:5px 12px;max-width:220px;overflow:hidden;text-overflow:ellipsis;
+white-space:nowrap}
+.recent:hover{border-color:var(--purple);text-decoration:none}
+.langs{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;width:min(700px,92vw);margin-top:24px}
+.langs a{font-size:12px;color:var(--muted);padding:4px 11px;border-radius:999px;
+border:1px solid var(--border);background:rgba(255,255,255,.03)}
+.langs a:hover{color:#fff;border-color:rgba(198,176,255,.48);text-decoration:none}
+.langs a.on{color:#fff;border-color:var(--purple);background:rgba(145,100,237,.22)}
+@media(max-width:640px){.grid{grid-template-columns:1fr 1fr}h1{font-size:30px}}
 </style></head><body><main class="page">
 <h1>Open Kitten</h1>
 <p class="sub">%TAGLINE%</p>
@@ -1356,6 +1403,22 @@ mod tests {
         assert!(page.contains("Raccourcis clavier"));
         assert!(page.contains("Ctrl+Maj+T"), "reopen shortcut documented");
         assert!(page.contains("Ctrl+,"), "settings shortcut documented");
+    }
+
+    #[test]
+    fn the_pages_share_the_browser_palette() {
+        let page = home_page(UiLanguage::French, false, "kitten", 12, &[]);
+        for colour in ["#0b0c1a", "#9164ed", "#c6b0ff", "#ffb567", "#a4ffdc"] {
+            assert!(page.contains(colour), "the home page misses {colour}");
+        }
+        assert!(page.contains("--purple"), "the palette is named");
+        assert!(!page.contains("body:before"), "the old glow layer is gone");
+        let privacy = privacy_page(UiLanguage::French);
+        assert!(privacy.contains("--bright"), "shared pages use the palette");
+        assert!(
+            privacy.contains("backdrop-filter"),
+            "cards keep the glass blur"
+        );
     }
 
     #[test]

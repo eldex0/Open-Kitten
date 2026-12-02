@@ -157,7 +157,10 @@ packaging/                     build-rust.ps1 (Rust), build.ps1 (legacy C++/Qt)
 
 The browser draws its own title bar: the minimize, maximize and close buttons sit
 at the right of the tab strip, and dragging the strip's empty space (or the small
-grip beside it) moves the window. The Windows title bar is gone, but
+grip beside it) moves the window. The chrome and the internal pages use the
+KittenCode palette: `#0b0c1a` background, `#9164ed` purple accent, `#c6b0ff`
+bright text, `#ffb567` orange and `#a4ffdc` mint, with glass cards and pill
+buttons. The Windows title bar is gone, but
 `WS_THICKFRAME` stays, so the window still resizes, snaps and casts a shadow.
 Set `OPEN_KITTEN_NATIVE_FRAME=1` to bring the system title bar back.
 

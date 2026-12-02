@@ -79,7 +79,7 @@ pub fn state_json(state: &ChromeState<'_>) -> String {
 }
 
 /// Every label the chrome template shows, keyed by its `%C_*%` token.
-const CHROME_LABELS: [(&str, &str, &str); 15] = [
+const CHROME_LABELS: [(&str, &str, &str); 18] = [
     ("%C_BACK%", "Retour", "Back"),
     ("%C_FWD%", "Suivant", "Forward"),
     ("%C_RELOAD%", "Actualiser", "Reload"),
@@ -103,6 +103,9 @@ const CHROME_LABELS: [(&str, &str, &str); 15] = [
     ("%C_NEXT%", "Suivant", "Next"),
     ("%C_CLOSE%", "Fermer", "Close"),
     ("%C_SECURITY%", "Sécurité de la page", "Page security"),
+    ("%C_WINMIN%", "Réduire", "Minimize"),
+    ("%C_WINMAX%", "Agrandir ou restaurer", "Maximize or restore"),
+    ("%C_WINCLOSE%", "Fermer la fenêtre", "Close the window"),
 ];
 
 /// The chrome document, localized in `language`. `%ENGINE%` is replaced with
@@ -117,7 +120,7 @@ pub fn html(private: bool, engine_name: &str, language: UiLanguage) -> String {
 html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);user-select:none}
 .chrome{display:flex;flex-direction:column;height:100vh}
 .tabs{display:flex;align-items:flex-end;height:38px;gap:3px;padding:0 6px;overflow-x:auto;overflow-y:hidden;
-background:var(--bg);scrollbar-width:none}
+background:var(--bg);scrollbar-width:none;flex:1;min-width:0}
 .tabs::-webkit-scrollbar{display:none}
 .tab{display:flex;align-items:center;gap:7px;height:31px;padding:0 8px 0 10px;border-radius:9px 9px 0 0;
 background:var(--tab);font-size:12.5px;cursor:default;max-width:190px;min-width:40px;color:var(--muted);flex:none}
@@ -136,6 +139,16 @@ opacity:0;transition:opacity .12s}
 cursor:pointer;border:0;flex:none;line-height:1}
 .newtab:hover{background:rgba(255,255,255,.1);color:var(--text)}
 .spacer{flex:1}
+.topbar{display:flex;align-items:stretch;height:38px;background:var(--bg);flex:none}
+.dragspace{width:18px;flex:none}
+.winctl{display:flex;align-items:stretch;flex:none}
+.wc{width:44px;background:transparent;border:0;color:var(--muted);cursor:pointer;font-size:11px;
+line-height:1;display:flex;align-items:center;justify-content:center;flex:none;
+font-family:"Segoe UI Symbol","Segoe UI",sans-serif}
+.wc:hover{background:rgba(255,255,255,.1);color:var(--text)}
+.wc:active{background:rgba(255,255,255,.16)}
+.wc.close:hover{background:#c42b1c;color:#fff}
+.wc.close:active{background:#a32316;color:#fff}
 .pill{font-size:10px;font-weight:700;letter-spacing:.4px;color:#ffd9cf;background:rgba(251,84,43,.18);
 border:1px solid rgba(251,84,43,.55);border-radius:999px;padding:3px 8px;margin:0 6px 6px 0;flex:none}
 .toolbar{display:flex;align-items:center;gap:2px;height:44px;padding:0 8px;background:var(--bar)}
@@ -186,7 +199,15 @@ width:22px;height:22px;border-radius:5px}
 @media (forced-colors: active){.tab.active{border:1px solid ButtonText}.badge{forced-color-adjust:none}}
 </style></head><body>
 <div class="chrome">
-  <div class="tabs" id="tabs" role="tablist"></div>
+  <div class="topbar">
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <div class="dragspace" id="dragspace"></div>
+    <div class="winctl">
+      <button class="wc" id="wcmin" title="%C_WINMIN%" aria-label="%C_WINMIN%">&#8211;</button>
+      <button class="wc" id="wcmax" title="%C_WINMAX%" aria-label="%C_WINMAX%">&#9633;</button>
+      <button class="wc close" id="wcclose" title="%C_WINCLOSE%" aria-label="%C_WINCLOSE%">&#10005;</button>
+    </div>
+  </div>
   <div class="toolbar">
     <button class="nav" id="back" title="%C_BACK% (Alt+←)" aria-label="%C_BACK%">&#8592;</button>
     <button class="nav" id="fwd" title="%C_FWD% (Alt+→)" aria-label="%C_FWD%">&#8594;</button>
@@ -342,6 +363,27 @@ document.getElementById('findtext').addEventListener('input',function(){post({cm
 document.getElementById('findnext').onclick=function(){post({cmd:'find',text:document.getElementById('findtext').value,back:false})};
 document.getElementById('findprev').onclick=function(){post({cmd:'find',text:document.getElementById('findtext').value,back:true})};
 document.getElementById('findclose').onclick=closeFind;
+// The window has no system title bar: these buttons and the tab strip's empty
+// space replace it.
+document.getElementById('wcmin').onclick=function(){post({cmd:'windowminimize'})};
+document.getElementById('wcmax').onclick=function(){post({cmd:'windowmaximize'})};
+document.getElementById('wcclose').onclick=function(){post({cmd:'windowclose'})};
+(function(){
+  ['tabs','dragspace'].forEach(function(id){
+    var el=document.getElementById(id);
+    if(!el)return;
+    el.addEventListener('mousedown',function(ev){
+      if(ev.button!==0)return;
+      var t=ev.target;
+      if(t!==el&&!t.classList.contains('spacer'))return;
+      post({cmd:'windowdrag'});
+    });
+    el.addEventListener('dblclick',function(ev){
+      var t=ev.target;
+      if(t===el||t.classList.contains('spacer'))post({cmd:'windowmaximize'});
+    });
+  });
+})();
 document.addEventListener('keydown',function(ev){
   if((ev.ctrlKey||ev.metaKey)&&ev.key.toLowerCase()==='l'){ev.preventDefault();var u=document.getElementById('url');u.focus();u.select()}
   if((ev.ctrlKey||ev.metaKey)&&ev.key.toLowerCase()==='f'){ev.preventDefault();openFind()}
@@ -485,6 +527,24 @@ mod tests {
         assert!(page.contains("cmd:'movetab'"), "drop posts a move");
         assert!(page.contains("cmd:'bookmarkmenu'"), "bookmarks open a menu");
         assert!(page.contains("id=\"suggestions\""), "address completions");
+    }
+
+    #[test]
+    fn the_window_buttons_replace_the_system_title_bar() {
+        let page = html(false, "Kitten Search", UiLanguage::French);
+        assert!(page.contains("class=\"topbar\""), "the strip holds the buttons");
+        assert!(page.contains("id=\"wcmin\""), "minimize button");
+        assert!(page.contains("id=\"wcmax\""), "maximize button");
+        assert!(page.contains("id=\"wcclose\""), "close button");
+        assert!(page.contains("cmd:'windowminimize'"));
+        assert!(page.contains("cmd:'windowmaximize'"));
+        assert!(page.contains("cmd:'windowclose'"));
+        assert!(page.contains("cmd:'windowdrag'"), "the strip drags the window");
+        assert!(
+            page.contains("aria-label=\"Réduire\""),
+            "the buttons are labelled"
+        );
+        assert!(page.contains("wc.close:hover"), "the close button reads as one");
     }
 
     #[test]

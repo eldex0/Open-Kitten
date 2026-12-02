@@ -468,6 +468,82 @@ fn client_size(hwnd: Hwnd) -> (i32, i32) {
 }
 
 /// Desktop area available for a normal window, excluding the taskbar.
+/// What one of the chrome's window buttons asks the shell to do.
+#[derive(Clone, Copy)]
+enum WindowAction {
+    Minimize,
+    ToggleMaximize,
+    Close,
+    /// Hand the pointer to Windows so the window follows it, as a title bar would.
+    Drag,
+}
+
+/// Drops the Windows title bar while keeping everything it provided: the resize
+/// frame, the Aero snap layout and the drop shadow all come from `WS_THICKFRAME`,
+/// which stays. The chrome draws the buttons and starts the drag instead.
+///
+/// Set `OPEN_KITTEN_NATIVE_FRAME=1` to keep the system title bar.
+fn remove_system_title_bar(hwnd: Hwnd) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION,
+    };
+    if hwnd.is_null() || std::env::var_os("OPEN_KITTEN_NATIVE_FRAME").is_some() {
+        return;
+    }
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let visible = style & !(WS_CAPTION as isize);
+        if visible == style {
+            return;
+        }
+        SetWindowLongPtrW(hwnd, GWL_STYLE, visible);
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        );
+    }
+}
+
+/// Runs one window button. `Close` posts `WM_CLOSE` so the normal shutdown path
+/// runs rather than leaving straight away.
+fn window_control(hwnd: Hwnd, action: WindowAction) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsZoomed, PostMessageW, SendMessageW, ShowWindow, HTCAPTION, SW_MAXIMIZE, SW_MINIMIZE,
+        SW_RESTORE, WM_CLOSE, WM_NCLBUTTONDOWN,
+    };
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        match action {
+            WindowAction::Minimize => {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            }
+            WindowAction::ToggleMaximize => {
+                let _ = if IsZoomed(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE)
+                } else {
+                    ShowWindow(hwnd, SW_MAXIMIZE)
+                };
+            }
+            WindowAction::Close => {
+                let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+            WindowAction::Drag => {
+                ReleaseCapture();
+                let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+            }
+        }
+    }
+}
+
 fn work_area() -> (i32, i32) {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -2396,6 +2472,26 @@ impl App {
             "ready" => self.push(),
             "downloads" => self.show_downloads(),
             "menu" => self.open_menu(),
+            "windowminimize" => {
+                if let Some(hwnd) = self.window.get() {
+                    window_control(hwnd, WindowAction::Minimize);
+                }
+            }
+            "windowmaximize" => {
+                if let Some(hwnd) = self.window.get() {
+                    window_control(hwnd, WindowAction::ToggleMaximize);
+                }
+            }
+            "windowdrag" => {
+                if let Some(hwnd) = self.window.get() {
+                    window_control(hwnd, WindowAction::Drag);
+                }
+            }
+            "windowclose" => {
+                if let Some(hwnd) = self.window.get() {
+                    window_control(hwnd, WindowAction::Close);
+                }
+            }
             "zoomreset" => self.reset_zoom(),
             "reopen" => self.reopen_closed_tab(),
             "duplicatetab" => self.duplicate_tab(index),
@@ -3244,6 +3340,8 @@ fn main() -> windows_webview::Result<()> {
         })
         .create()?;
     let window_hwnd = window.hwnd();
+    // The browser paints its own title bar.
+    remove_system_title_bar(window_hwnd);
     stage("window created");
     let (width, height) = client_size(window_hwnd);
     stage(&format!("client area {width}x{height}"));

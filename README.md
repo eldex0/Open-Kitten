@@ -153,6 +153,14 @@ kitten-search/, kitten-search-rs/  optional search index service and its Rust po
 packaging/                     build-rust.ps1 (Rust), build.ps1 (legacy C++/Qt)
 ```
 
+## Window
+
+The browser draws its own title bar: the minimize, maximize and close buttons sit
+at the right of the tab strip, and dragging the strip's empty space (or the small
+grip beside it) moves the window. The Windows title bar is gone, but
+`WS_THICKFRAME` stays, so the window still resizes, snaps and casts a shadow.
+Set `OPEN_KITTEN_NATIVE_FRAME=1` to bring the system title bar back.
+
 ## Privacy
 
 - Nothing is sent anywhere except requests for pages you open and queries you

@@ -116,7 +116,16 @@ native/rust/target/release/open-kitten.exe --ui-smoke-test
 native/rust/target/release/open-kitten.exe --private-smoke-test
 ```
 
-Packaging (portable ZIP + Inno Setup installer, runs tests and self-test first):
+Packaging (runs the tests and the self-test first): `packaging/build-rust.ps1`
+writes `release/OpenKitten-2.0.0-portable.zip` and
+`release/OpenKitten-2.0.0-setup.exe`.
+
+The installer is `kitten-setup`, written in Rust and depending on no external
+tool: it embeds the browser, installs into
+`%LOCALAPPDATA%\Programs\OpenKitten`, creates a Start Menu shortcut and
+registers an uninstall entry. `OpenKitten-Setup.exe --check` prints the plan
+without writing anything, and `--uninstall` removes the shortcut, the entry and
+the files. `packaging/installer.iss` remains as an optional Inno Setup path.
 
 ```powershell
 ./packaging/build-rust.ps1

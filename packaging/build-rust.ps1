@@ -18,6 +18,11 @@ Invoke-Checked 'cargo' @('test', '--manifest-path', 'native/rust/Cargo.toml', '-
 Invoke-Checked 'cargo' @('build', '--release', '--manifest-path',
     'native/rust/kitten-shell/Cargo.toml', '--bin', 'open-kitten')
 
+# 1b. The installer, built after the browser so it can embed the release
+#     payload. It needs no external tool.
+Invoke-Checked 'cargo' @('build', '--release', '--manifest-path',
+    'native/rust/Cargo.toml', '-p', 'kitten-setup')
+
 $releaseBin = Join-Path $root 'native/rust/target/release'
 
 # 2. Stage a portable layout into dist/OpenKitten.
@@ -67,16 +72,22 @@ $portable = Join-Path $releaseDirectory "OpenKitten-$version-portable.zip"
 Compress-Archive -Path (Join-Path $output '*') -DestinationPath $portable `
     -CompressionLevel Optimal -Force
 
-# 6. Inno Setup installer.
+# 5b. Rust installer: a single executable with the payload embedded.
+$setup = Join-Path $releaseDirectory "OpenKitten-$version-setup.exe"
+Copy-Item -LiteralPath (Join-Path $releaseBin 'kitten-setup.exe') `
+    -Destination $setup -Force
+
+# 6. Optional Inno Setup installer.
 [string[]]$isccCandidates = @(
     (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
     (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
     (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
 ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
 if (-not $isccCandidates) {
-    throw 'Inno Setup 6 is required to create the installer.'
+    Write-Warning 'Inno Setup 6 not found: skipped the optional .iss installer. The Rust setup needs no external tool.'
+} else {
+    Invoke-Checked $isccCandidates[0] @('packaging\installer.iss')
 }
-Invoke-Checked $isccCandidates[0] @('packaging\installer.iss')
 
 # 7. Release manifest.
 $releaseManifest = Join-Path $releaseDirectory 'SHA256SUMS.txt'

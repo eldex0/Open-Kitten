@@ -32,6 +32,7 @@ jobs:
           path: |
             native/rust/target/release/open-kitten.exe
             native/rust/target/release/WebView2Loader.dll
+            native/rust/target/release/kitten-setup.exe
 
   legacy-qt:
     name: Legacy C++/Qt shell (manual)

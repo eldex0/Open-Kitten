@@ -9,22 +9,91 @@
 //! next to it (portable-payload mode).
 //!
 //! Usage:
-//!   OpenKitten-Setup.exe              install
+//!   OpenKitten-Setup.exe              show the installation wizard
 //!   OpenKitten-Setup.exe --check      verify the payload and print the plan
 //!   OpenKitten-Setup.exe --uninstall  remove files, shortcut and entry
 //!   OpenKitten-Setup.exe --dir <path> install to another directory
 
+#![windows_subsystem = "windows"]
+
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const APP_NAME: &str = "Open Kitten";
-const APP_VERSION: &str = "2.0.0";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const BROWSER_FILE: &str = "OpenKitten.exe";
 const LOADER_FILE: &str = "WebView2Loader.dll";
 const SETUP_FILE: &str = "OpenKitten-Setup.exe";
 const SHORTCUT_NAME: &str = "Open Kitten.lnk";
 const UNINSTALL_KEY: &str =
     "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenKitten";
+
+fn windows_command(name: &str) -> Command {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new(name);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+fn setup_ui() -> Command {
+    let mut command = windows_command("powershell.exe");
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-STA",
+            "-Command",
+            "& ([ScriptBlock]::Create($env:OPEN_KITTEN_SETUP_UI))",
+        ])
+        .env("OPEN_KITTEN_SETUP_UI", include_str!("setup-ui.ps1"))
+        .env("OPEN_KITTEN_SETUP_VERSION", APP_VERSION)
+        .env_remove("OPEN_KITTEN_SETUP_UPGRADE")
+        .env_remove("OPEN_KITTEN_SETUP_STATUS")
+        .env_remove("OPEN_KITTEN_SETUP_MESSAGE")
+        .env_remove("OPEN_KITTEN_SETUP_ICON_SOURCE");
+    if let Ok(executable) = std::env::current_exe() {
+        command.env("OPEN_KITTEN_SETUP_ICON_SOURCE", executable);
+    }
+    command
+}
+
+fn choose_installation(target: &Path, upgrade: bool) -> Result<Option<(PathBuf, bool)>, String> {
+    let output = setup_ui()
+        .env("OPEN_KITTEN_SETUP_DIR", target)
+        .env("OPEN_KITTEN_SETUP_UPGRADE", if upgrade { "1" } else { "0" })
+        .output()
+        .map_err(|error| format!("cannot start the installer interface: {error}"))?;
+    if output.status.code() == Some(2) {
+        return Ok(None);
+    }
+    if !output.status.success() {
+        return Err(format!(
+            "installer interface failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let response = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+    let mut lines = response.lines();
+    let launch = match lines.next() {
+        Some("launch") => true,
+        Some("close") => false,
+        _ => return Err("unrecognized installer response".to_owned()),
+    };
+    let target = lines
+        .next()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| "the installer requires an absolute target folder".to_owned())?;
+    Ok(Some((target, launch)))
+}
+
+fn show_setup_result(status: &str, message: &str) {
+    let _ = setup_ui()
+        .env("OPEN_KITTEN_SETUP_STATUS", status)
+        .env("OPEN_KITTEN_SETUP_MESSAGE", message)
+        .status();
+}
 
 /// The release binary, compiled in when it exists at build time.
 #[cfg(embedded_payload)]
@@ -112,13 +181,8 @@ fn start_menu_shortcut() -> PathBuf {
         .join(SHORTCUT_NAME)
 }
 
-fn quote(path: &Path) -> String {
-    // PowerShell single-quoted strings escape a quote by doubling it.
-    path.display().to_string().replace('\'', "''")
-}
-
 fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
-    let status = Command::new(program)
+    let status = windows_command(program)
         .args(arguments)
         .status()
         .map_err(|error| format!("cannot start {program}: {error}"))?;
@@ -135,18 +199,22 @@ fn create_shortcut(link: &Path, executable: &Path) -> Result<(), String> {
             .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
     }
     let working = executable.parent().unwrap_or(Path::new("."));
-    let script = format!(
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');\
-         $s.TargetPath='{}';$s.WorkingDirectory='{}';$s.IconLocation='{},0';$s.Save()",
-        quote(link),
-        quote(executable),
-        quote(working),
-        quote(executable)
-    );
-    run(
-        "powershell",
-        &["-NoProfile", "-NonInteractive", "-Command", &script],
-    )
+    let script = "$ErrorActionPreference='Stop'; \
+                  $s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:OPEN_KITTEN_SETUP_LINK); \
+                  $s.TargetPath=$env:OPEN_KITTEN_SETUP_EXE; \
+                  $s.WorkingDirectory=$env:OPEN_KITTEN_SETUP_WORKING; \
+                  $s.IconLocation=$env:OPEN_KITTEN_SETUP_EXE + ',0'; $s.Save()";
+    let status = windows_command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("OPEN_KITTEN_SETUP_LINK", link)
+        .env("OPEN_KITTEN_SETUP_EXE", executable)
+        .env("OPEN_KITTEN_SETUP_WORKING", working)
+        .status()
+        .map_err(|error| format!("cannot create the Start Menu shortcut: {error}"))?;
+    if !status.success() {
+        return Err(format!("cannot create the Start Menu shortcut: {status}"));
+    }
+    Ok(())
 }
 
 fn write_uninstall_entry(target: &Path) -> Result<(), String> {
@@ -158,7 +226,14 @@ fn write_uninstall_entry(target: &Path) -> Result<(), String> {
         ("Publisher", APP_NAME.to_owned()),
         ("InstallLocation", target.display().to_string()),
         ("DisplayIcon", executable.display().to_string()),
-        ("UninstallString", format!("\"{}\" --uninstall", setup.display())),
+        (
+            "UninstallString",
+            format!(
+                "\"{}\" --uninstall --dir \"{}\"",
+                setup.display(),
+                target.display()
+            ),
+        ),
         ("NoModify", "1".to_owned()),
         ("NoRepair", "1".to_owned()),
     ];
@@ -167,7 +242,15 @@ fn write_uninstall_entry(target: &Path) -> Result<(), String> {
         run(
             "reg",
             &[
-                "add", UNINSTALL_KEY, "/v", name, "/t", "REG_SZ", "/d", &value, "/f",
+                "add",
+                UNINSTALL_KEY,
+                "/v",
+                name,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &value,
+                "/f",
             ],
         )?;
     }
@@ -178,9 +261,61 @@ fn remove_uninstall_entry() -> Result<(), String> {
     run("reg", &["delete", UNINSTALL_KEY, "/f"])
 }
 
+fn registered_location() -> Result<Option<PathBuf>, String> {
+    let script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); \
+                  $ErrorActionPreference = 'Stop'; \
+                  $key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenKitten'; \
+                  if (Test-Path -LiteralPath $key) { (Get-Item -LiteralPath $key).GetValue('InstallLocation') }";
+    let output = windows_command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|error| format!("cannot check the existing installation: {error}"))?;
+    if !output.status.success() {
+        return Err("cannot read the registered Open Kitten installation".to_owned());
+    }
+    let text = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+    let value = text.trim_end_matches(['\r', '\n']);
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let path = PathBuf::from(value);
+    if !path.is_absolute() {
+        return Err("the registered Open Kitten installation folder is invalid".to_owned());
+    }
+    Ok(Some(path))
+}
+
+fn check_registered_location(target: &Path) -> Result<(), String> {
+    let Some(registered) = registered_location()? else {
+        return Ok(());
+    };
+    if registered == target
+        || matches!((registered.canonicalize(), target.canonicalize()), (Ok(old), Ok(new)) if old == new)
+    {
+        return Ok(());
+    }
+    Err("Open Kitten is already registered at another location. Use its registered folder or uninstall it first.".to_owned())
+}
+
 fn install(target: &Path, payload: &Payload) -> Result<(), String> {
-    std::fs::create_dir_all(target)
+    let target = std::path::absolute(target)
+        .map_err(|error| format!("cannot resolve {}: {error}", target.display()))?;
+    check_registered_location(&target)?;
+    std::fs::create_dir_all(&target)
         .map_err(|error| format!("cannot create {}: {error}", target.display()))?;
+
+    // Probe all existing files before replacing any of them, so an open
+    // browser blocks the upgrade before its installation changes.
+    for name in [BROWSER_FILE, LOADER_FILE, SETUP_FILE] {
+        let path = target.join(name);
+        match std::fs::OpenOptions::new().write(true).open(&path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("cannot replace {}: {error}. Close Open Kitten and its installer before retrying.", path.display()));
+            }
+        }
+    }
     for (name, bytes) in &payload.files {
         let path = target.join(name);
         std::fs::write(&path, bytes)
@@ -189,13 +324,16 @@ fn install(target: &Path, payload: &Payload) -> Result<(), String> {
     }
 
     // Keep a copy of ourselves so the uninstall entry can call back into it.
-    if let Ok(current) = std::env::current_exe() {
-        let destination = target.join(SETUP_FILE);
-        if current != destination {
-            if let Err(error) = std::fs::copy(&current, &destination) {
-                eprintln!("warning: cannot copy the installer itself: {error}");
-            }
-        }
+    let current = std::env::current_exe()
+        .map_err(|error| format!("cannot locate this installer: {error}"))?;
+    let destination = target.join(SETUP_FILE);
+    if current != destination {
+        std::fs::copy(&current, &destination).map_err(|error| {
+            format!(
+                "cannot copy the installer to {}: {error}",
+                destination.display()
+            )
+        })?;
     }
 
     let executable = target.join(BROWSER_FILE);
@@ -203,56 +341,151 @@ fn install(target: &Path, payload: &Payload) -> Result<(), String> {
         Ok(()) => println!("  created {}", start_menu_shortcut().display()),
         Err(error) => eprintln!("warning: shortcut not created: {error}"),
     }
-    write_uninstall_entry(target)?;
+    write_uninstall_entry(&target)?;
     println!("  registered the uninstall entry");
     Ok(())
 }
 
 fn uninstall(target: &Path) -> Result<(), String> {
+    let target = std::path::absolute(target)
+        .map_err(|error| format!("cannot resolve {}: {error}", target.display()))?;
+    if !target.join(SETUP_FILE).is_file() {
+        return Err(format!(
+            "no installed Open Kitten setup in {}",
+            target.display()
+        ));
+    }
+    check_registered_location(&target)?;
+
+    for name in [BROWSER_FILE, LOADER_FILE] {
+        let file = target.join(name);
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot remove {}: {error}", file.display())),
+        }
+    }
     let _ = std::fs::remove_file(start_menu_shortcut());
     remove_uninstall_entry()?;
     println!("  removed the shortcut and the uninstall entry");
 
-    // The running executable cannot delete its own directory: hand the removal
-    // to a detached shell that waits for this process to exit.
-    let script = format!("timeout /t 2 /nobreak >nul & rmdir /s /q \"{}\"", target.display());
-    Command::new("cmd")
-        .args(["/C", &script])
+    // The running setup is released on process exit. Delete only the known
+    // installer file, then remove the directory if it is empty.
+    let script = "Wait-Process -Id $env:OPEN_KITTEN_UNINSTALL_PID -ErrorAction SilentlyContinue; \
+                  [IO.File]::Delete([IO.Path]::Combine($env:OPEN_KITTEN_UNINSTALL_DIR, 'OpenKitten-Setup.exe')); \
+                  try { [IO.Directory]::Delete($env:OPEN_KITTEN_UNINSTALL_DIR, $false) } catch [IO.IOException] {}";
+    windows_command("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .env("OPEN_KITTEN_UNINSTALL_PID", std::process::id().to_string())
+        .env("OPEN_KITTEN_UNINSTALL_DIR", &target)
         .spawn()
         .map_err(|error| format!("cannot schedule the removal: {error}"))?;
-    println!("  removing {}", target.display());
+    println!("  scheduled installer cleanup in {}", target.display());
     Ok(())
 }
 
-fn value_of(arguments: &[String], name: &str) -> Option<String> {
-    let index = arguments.iter().position(|argument| argument == name)?;
-    arguments.get(index + 1).cloned()
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Mode {
+    Wizard,
+    Silent,
+    Check,
+    Uninstall,
+    License,
+    Help,
+}
+
+fn parse_arguments(arguments: &[String]) -> Result<(Mode, Option<PathBuf>), String> {
+    let mut mode = None;
+    let mut directory = None;
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        let next_mode = match argument.as_str() {
+            "--silent" => Mode::Silent,
+            "--check" => Mode::Check,
+            "--uninstall" => Mode::Uninstall,
+            "--license" => Mode::License,
+            "--help" | "-h" => Mode::Help,
+            "--dir" if directory.is_none() => {
+                let path = arguments
+                    .next()
+                    .filter(|path| !path.trim().is_empty() && !path.starts_with('-'))
+                    .ok_or_else(|| "--dir requires a folder path".to_owned())?;
+                directory = Some(PathBuf::from(path));
+                continue;
+            }
+            _ => return Err(format!("unknown or repeated option: {argument}")),
+        };
+        if mode.replace(next_mode).is_some() {
+            return Err("specify only one installer mode".to_owned());
+        }
+    }
+    let mode = mode.unwrap_or(if directory.is_some() {
+        Mode::Silent
+    } else {
+        Mode::Wizard
+    });
+    if directory.is_some() && matches!(mode, Mode::Help | Mode::License) {
+        return Err("--dir cannot be combined with --help or --license".to_owned());
+    }
+    Ok((mode, directory))
 }
 
 fn help() {
     println!("{APP_NAME} {APP_VERSION} installer");
     println!();
-    println!("  (no option)        install into %LOCALAPPDATA%\\Programs\\OpenKitten");
+    println!("  (no option)        open the installation wizard");
+    println!("  --silent           install or update without a wizard");
     println!("  --check            verify the payload and print the plan, write nothing");
     println!("  --uninstall        remove the files, the shortcut and the uninstall entry");
     println!("  --dir <path>       install somewhere else");
+    println!("  --license          display the project's licensing notice");
     println!("  --help             this message");
 }
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if arguments.iter().any(|argument| argument == "--help" || argument == "-h") {
+    let (mode, directory) = match parse_arguments(&arguments) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("error: {error}");
+            std::process::exit(2);
+        }
+    };
+    let interactive = mode == Mode::Wizard;
+    if mode == Mode::License {
+        print!("{}", include_str!("../../../../LICENSE"));
+        return;
+    }
+    if mode == Mode::Help {
         help();
         return;
     }
 
-    let checking = arguments.iter().any(|argument| argument == "--check");
-    let uninstalling = arguments.iter().any(|argument| argument == "--uninstall");
-    let target = value_of(&arguments, "--dir")
-        .map(PathBuf::from)
-        .unwrap_or_else(default_target);
+    let registered = if directory.is_none() {
+        match registered_location() {
+            Ok(location) => location,
+            Err(error) => {
+                eprintln!("error: {error}");
+                if interactive {
+                    show_setup_result("error", &error);
+                }
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+    let upgrade = registered.is_some();
+    let mut target = directory.or(registered).unwrap_or_else(default_target);
 
-    if uninstalling {
+    if mode == Mode::Uninstall {
         match uninstall(&target) {
             Ok(()) => println!("{APP_NAME} removed from {}", target.display()),
             Err(error) => {
@@ -274,6 +507,9 @@ fn main() {
                 Ok(payload) => payload,
                 Err(error) => {
                     eprintln!("error: {error}");
+                    if interactive {
+                        show_setup_result("error", &error);
+                    }
                     eprintln!(
                         "hint: build the release browser first, or put open-kitten.exe and \
                          WebView2Loader.dll next to this setup."
@@ -288,17 +524,43 @@ fn main() {
     println!("  {}", payload.describe());
     println!("  target: {}", target.display());
 
-    if checking {
+    if mode == Mode::Check {
         println!("check: payload ready, nothing was written");
         return;
+    }
+
+    let mut launch = false;
+    if interactive {
+        match choose_installation(&target, upgrade) {
+            Ok(Some((chosen, should_launch))) => {
+                target = chosen;
+                launch = should_launch;
+            }
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("error: {error}");
+                show_setup_result("error", &error);
+                std::process::exit(1);
+            }
+        }
     }
 
     match install(&target, &payload) {
         Ok(()) => {
             println!("{APP_NAME} installed. Launch it from the Start Menu.");
+            if launch {
+                if let Err(error) = Command::new(target.join(BROWSER_FILE)).spawn() {
+                    show_setup_result("launch-error", &error.to_string());
+                }
+            } else if interactive {
+                show_setup_result("success", &target.display().to_string());
+            }
         }
         Err(error) => {
             eprintln!("error: {error}");
+            if interactive {
+                show_setup_result("error", &error);
+            }
             std::process::exit(1);
         }
     }
@@ -331,17 +593,32 @@ mod tests {
     }
 
     #[test]
-    fn arguments_are_read_by_position() {
-        let arguments = vec!["--dir".to_owned(), "C:\\Temp\\Kitten".to_owned()];
+    fn arguments_preserve_wizard_and_explicit_directory_installation() {
+        assert_eq!(parse_arguments(&[]).unwrap(), (Mode::Wizard, None));
+        let path = "C:\\Temp\\Kitten";
+        let arguments = ["--dir", path].map(str::to_owned);
         assert_eq!(
-            value_of(&arguments, "--dir"),
-            Some("C:\\Temp\\Kitten".to_owned())
+            parse_arguments(&arguments).unwrap(),
+            (Mode::Silent, Some(path.into()))
         );
-        assert_eq!(value_of(&arguments, "--missing"), None);
+        let arguments = ["--uninstall", "--dir", path].map(str::to_owned);
+        assert_eq!(
+            parse_arguments(&arguments).unwrap(),
+            (Mode::Uninstall, Some(path.into()))
+        );
     }
 
     #[test]
-    fn powershell_quotes_are_doubled() {
-        assert_eq!(quote(Path::new("C:\\O'Brien")), "C:\\O''Brien");
+    fn mistaken_arguments_never_fall_back_to_installation() {
+        for arguments in [
+            &["--slient"][..],
+            &["--dir"],
+            &["--dir", "--silent"],
+            &["--dir", "one", "--dir", "two"],
+            &["--silent", "--check"],
+        ] {
+            let arguments: Vec<_> = arguments.iter().map(|value| (*value).to_owned()).collect();
+            assert!(parse_arguments(&arguments).is_err());
+        }
     }
 }

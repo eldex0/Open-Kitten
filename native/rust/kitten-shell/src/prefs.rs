@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub struct Preferences {
     /// UI language code (defaults to French).
     pub language: String,
-    /// Search engine id: `kitten`, `brave`, `qwant` or `duckduckgo`.
+    /// Search engine id from `crate::search::ENGINES`.
     pub search_engine: String,
     /// Prefer Kitten Safe View over the Chromium engine.
     pub prefer_safe_view: bool,

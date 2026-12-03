@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::downloads::SavedDownload;
 use crate::history::History;
-use crate::local_search::Index;
+use crate::local_search::{Document, Index, Origin};
 use crate::permissions::Permissions;
 use crate::prefs::Preferences;
 use crate::session::Session;
@@ -111,7 +111,28 @@ impl Store {
     }
 
     pub fn save_search_index(&self, index: &Index) -> std::io::Result<()> {
-        self.write(SEARCH_INDEX_FILE, index)
+        #[derive(serde::Serialize)]
+        struct SavedIndex<'a> {
+            documents: Vec<&'a Document>,
+        }
+        let documents = index.documents().iter().filter(|document| {
+            document.origin != Origin::Bundled || document.visits > 0 || !document.body.is_empty()
+        }).collect();
+        self.write(SEARCH_INDEX_FILE, &SavedIndex { documents })
+    }
+
+    /// Commits the cleared data and discards backups that still contain visits.
+    pub fn save_history_clear(&self, history: &History, index: &Index) -> std::io::Result<()> {
+        self.save_history(history)?;
+        self.save_search_index(index)?;
+        for name in [HISTORY_FILE, SEARCH_INDEX_FILE] {
+            match fs::remove_file(self.path(&format!("{name}.bak"))) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 
     /// Remembered per-site permission decisions.
@@ -209,5 +230,21 @@ mod tests {
         assert_eq!(store.load_session(), session);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn bundled_domains_stay_out_of_profile_files() {
+        let directory = temp_dir("catalogue-profile");
+        let store = Store::open(&directory);
+        let mut index = Index::bundled();
+        let domain = "https://kas.de/";
+        assert!(index.record_page(domain, "Visited page", "Personal page text"));
+        store.save_search_index(&index).unwrap();
+        let saved = store.load_search_index();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved.documents()[0].body, "Personal page text");
+        let restored = saved.merged_with_bundled();
+        assert_eq!(restored.len(), index.len());
+        assert_eq!(restored.search("site:kas.de", 1)[0].title, "Visited page");
+        let _ = fs::remove_dir_all(&directory);
     }
 }

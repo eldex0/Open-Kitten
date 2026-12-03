@@ -103,7 +103,7 @@ pub fn pure_checks() -> Vec<Check> {
     let hits = index.search("meteo", 5);
     checks.push(check(
         "the local index answers offline queries",
-        index.len() >= 40
+        index.len() >= 10_000
             && hits
                 .first()
                 .is_some_and(|hit| hit.host == "meteofrance.com")
@@ -187,17 +187,18 @@ pub fn pure_checks() -> Vec<Check> {
     ));
 
     let mut permissions = crate::permissions::Permissions::default();
-    let remembered = permissions.remember("meet.example", "la caméra", true);
-    let stored = permissions.get("MEET.EXAMPLE", "la caméra") == Some(true);
+    let remembered = permissions.remember("https://meet.example", "camera", true);
+    let stored = permissions.get("https://MEET.EXAMPLE", "camera") == Some(true)
+        && permissions.get("https://meet.example:8443", "camera").is_none();
     let revoked = permissions.forget(0) && permissions.is_empty();
     checks.push(check(
         "site permissions are remembered per origin and revocable",
         remembered
             && stored
             && revoked
-            && crate::permissions::Permissions::normalize_origin("https://A.Example/x")
-                == "a.example",
-        "host-keyed answers, case-insensitive lookup, revocation",
+            && crate::permissions::Permissions::normalize_origin("https://A.Example/x").as_deref()
+                == Some("https://a.example"),
+        "scheme, host and port; stable permission key; revocation",
     ));
 
     checks

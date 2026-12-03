@@ -27,8 +27,10 @@ windows, session and the local URL/tracker policy.
 
 `kitten-engine`'s CSS parser and layout modules are still covered by tests but
 are not used by the shipped reader, which emits HTML instead of painting
-fragments. They remain available for a future native renderer; do not describe
-Safe View as a custom paint stack.
+fragments. The standalone `open-kitten.exe --engine` window paints a static
+preview of the internal home page with those modules. It uses no WebView2
+controller and has no page interaction. `--engine-render=<png>` exports a
+compressed preview without opening a window.
 
 ## Boundary
 

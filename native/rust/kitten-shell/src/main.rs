@@ -6,9 +6,13 @@
 //! and find bar, and talks to Rust through JSON messages. Persistence is local
 //! JSON in the profile directory — there is no telemetry.
 
+#![windows_subsystem = "windows"]
+
 mod safeview_async;
+mod trusted_page;
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -23,7 +27,7 @@ use kitten_shell::{
     Accounts, DownloadRow, History, NavigationDecision, Permissions, Preferences, SavedDownload,
     Session, SessionTab, Store, UiLanguage,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, MoveWindow, ShowWindow, SW_HIDE, SW_SHOW,
 };
@@ -37,6 +41,27 @@ use windows_webview::{
 use windows_window::{quit, run, Window};
 
 type Hwnd = *mut core::ffi::c_void;
+
+enum BrowserAction {
+    Chrome(serde_json::Value),
+    Menu(MenuCommand),
+    Local { tab_id: usize, source: String, message: serde_json::Value },
+    OpenTab(String),
+    ReopenTab,
+    CloseTab,
+    CycleTab(bool),
+    SelectTab(usize),
+    ClearHistory,
+    Permission(usize, PermissionRequestedArgs, windows_webview::Deferral),
+}
+
+struct BrowserMenu {
+    hwnd: Hwnd,
+    controller: Rc<Controller>,
+    view: WebView,
+    document_pending: Rc<Cell<bool>>,
+    _events: Vec<EventRegistration>,
+}
 
 /// A tab's browsing state. Its renderer lives in [`TabView`], keyed by `id`.
 #[derive(Clone, Debug)]
@@ -55,6 +80,7 @@ struct TabView {
     controller: Controller,
     view: WebView,
     loaded: bool,
+    local_token: Option<String>,
     _registrations: Vec<EventRegistration>,
 }
 
@@ -90,17 +116,21 @@ struct DownloadItem {
 struct App {
     store: Store,
     private: bool,
-    smoke: bool,
+    smoke: Option<Rc<Cell<u8>>>,
     tabs: Rc<RefCell<Vec<Tab>>>,
     views: Rc<RefCell<Vec<TabView>>>,
     next_id: Rc<Cell<usize>>,
     active: Rc<Cell<usize>>,
     environment: Rc<RefCell<Option<Environment>>>,
     chrome_view: Rc<RefCell<Option<WebView>>>,
+    chrome_document_pending: Rc<Cell<bool>>,
     content_view: Rc<RefCell<Option<WebView>>>,
     chrome_controller: Rc<RefCell<Option<Controller>>>,
     window: Rc<Cell<Option<Hwnd>>>,
     chrome_hwnd: Rc<Cell<Option<Hwnd>>>,
+    browser_menu: Rc<RefCell<Option<BrowserMenu>>>,
+    menu_open: Rc<Cell<bool>>,
+    pending_actions: Rc<RefCell<VecDeque<BrowserAction>>>,
     class: Rc<RefCell<Vec<u16>>>,
     size: Rc<Cell<(i32, i32)>>,
     url: Rc<RefCell<String>>,
@@ -241,12 +271,12 @@ fn set_view_scripts(view: &WebView, enabled: bool) {
 
 /// `true` when Ctrl is physically down (WebView2 does not report modifiers).
 fn ctrl_down() -> bool {
-    unsafe { GetAsyncKeyState(VK_CONTROL as i32) < 0 }
+    unsafe { GetKeyState(VK_CONTROL as i32) < 0 }
 }
 
 /// `true` when Shift is physically down, for Ctrl+Shift shortcuts.
 fn shift_down() -> bool {
-    unsafe { GetAsyncKeyState(VK_SHIFT as i32) < 0 }
+    unsafe { GetKeyState(VK_SHIFT as i32) < 0 }
 }
 
 /// Opens a downloaded file with the system's default handler.
@@ -368,6 +398,7 @@ fn display_title(url: &str, language: UiLanguage) -> String {
         ("kitten://home", "Nouvel onglet", "New tab"),
         ("kitten://privacy", "Bouclier", "Shields"),
         ("kitten://settings", "Paramètres", "Settings"),
+        ("kitten://about", "À propos d’Open Kitten", "About Open Kitten"),
         ("kitten://history", "Historique", "History"),
         ("kitten://downloads", "Téléchargements", "Downloads"),
         ("kitten://bookmarks", "Favoris", "Bookmarks"),
@@ -440,21 +471,17 @@ fn confirm(hwnd: Hwnd, question: &str) -> bool {
     answer == IDYES
 }
 
-fn permission_label(kind: PermissionKind, language: UiLanguage) -> String {
-    let (french, english) = match kind {
-        PermissionKind::Microphone => ("le microphone", "the microphone"),
-        PermissionKind::Camera => ("la caméra", "the camera"),
-        PermissionKind::Geolocation => ("votre position", "your location"),
-        PermissionKind::Notifications => ("les notifications", "notifications"),
-        PermissionKind::ClipboardRead => ("le presse-papiers", "the clipboard"),
-        PermissionKind::MultipleAutomaticDownloads => (
-            "plusieurs téléchargements automatiques",
-            "multiple automatic downloads",
-        ),
-        PermissionKind::FileReadWrite => ("vos fichiers", "your files"),
-        _ => ("une permission sensible", "a sensitive permission"),
-    };
-    ui_text(language, french, english)
+fn permission_key(kind: PermissionKind) -> Option<&'static str> {
+    match kind {
+        PermissionKind::Microphone => Some("microphone"),
+        PermissionKind::Camera => Some("camera"),
+        PermissionKind::Geolocation => Some("geolocation"),
+        PermissionKind::Notifications => Some("notifications"),
+        PermissionKind::ClipboardRead => Some("clipboard-read"),
+        PermissionKind::MultipleAutomaticDownloads => Some("multiple-downloads"),
+        PermissionKind::FileReadWrite => Some("file-read-write"),
+        _ => None,
+    }
 }
 
 /// Real client area of a window, measured instead of assumed.
@@ -508,6 +535,28 @@ fn remove_system_title_bar(hwnd: Hwnd) {
             SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
         );
     }
+}
+
+fn custom_frame_message(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DefWindowProcW, GetWindowLongPtrW, IsZoomed, GWL_STYLE, NCCALCSIZE_PARAMS,
+        WM_NCCALCSIZE, WS_CAPTION,
+    };
+    if message != WM_NCCALCSIZE || wparam == 0 || lparam == 0 {
+        return None;
+    }
+    unsafe {
+        if IsZoomed(hwnd) != 0 || GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION as isize != 0 {
+            return None;
+        }
+        let params = lparam as *mut NCCALCSIZE_PARAMS;
+        let top = (*params).rgrc[0].top;
+        DefWindowProcW(hwnd, message, wparam, lparam);
+        // Keep the side and bottom resize borders, and let the chrome fill
+        // the restored window's otherwise empty top frame.
+        (*params).rgrc[0].top = top + 1;
+    }
+    Some(0)
 }
 
 /// Runs one window button. `Close` posts `WM_CLOSE` so the normal shutdown path
@@ -618,6 +667,15 @@ fn create_child(parent: Hwnd, class: &[u16], x: i32, y: i32, width: i32, height:
 }
 
 impl App {
+    fn enqueue(&self, action: BrowserAction) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_NULL};
+        self.pending_actions.borrow_mut().push_back(action);
+        // Wake the outer loop even when COM delivers a callback during GetMessage.
+        if let Some(hwnd) = self.window.get() {
+            unsafe { PostMessageW(hwnd, WM_NULL, 0, 0); }
+        }
+    }
+
     fn chrome_height(&self) -> i32 {
         chrome::height(self.bookmarks_bar.get())
     }
@@ -660,6 +718,46 @@ impl App {
     fn view_for(&self, tab_id: usize) -> Option<WebView> {
         let index = self.view_index(tab_id)?;
         self.views.borrow().get(index).map(|view| view.view.clone())
+    }
+
+    fn set_local_token(&self, tab_id: usize, token: Option<String>) {
+        if let Some(view) = self.views.borrow_mut().iter_mut().find(|view| view.tab_id == tab_id) {
+            view.local_token = token;
+        }
+    }
+
+    fn authorizes_local_message(&self, tab_id: usize, source: &str, message: &serde_json::Value) -> bool {
+        tab_id == self.active_tab_id() && self.views.borrow().iter()
+            .find(|view| view.tab_id == tab_id)
+            .is_some_and(|view| trusted_page::accepts(
+                view.local_token.as_deref(), source, message.get("token").and_then(|token| token.as_str())
+            ))
+    }
+
+    fn local_message(&self, tab_id: usize, source: &str, message: &serde_json::Value) {
+        if !self.authorizes_local_message(tab_id, source, message) {
+            return;
+        }
+        match message.get("cmd").and_then(|cmd| cmd.as_str()) {
+            Some("internal") => {
+                if let Some(target) = message.get("url").and_then(|url| url.as_str()) {
+                    if target.starts_with("kitten://") {
+                        self.internal(target);
+                    }
+                }
+            }
+            Some("search") => {
+                if let Some(query) = message.get("q").and_then(|query| query.as_str()) {
+                    self.run_local_search(query);
+                }
+            }
+            Some("account") if message.get("action").and_then(|action| action.as_str()) == Some("create") => {
+                if let Some(name) = message.get("name").and_then(|name| name.as_str()) {
+                    self.create_account(name);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn set_tab_url(&self, id: usize, url: &str) {
@@ -758,6 +856,16 @@ impl App {
             safe_view: self.safe_view.get(),
             engine: &engine,
             private: self.private,
+            maximized: self.chrome_hwnd.get().is_some_and(|hwnd| unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{GetParent, IsZoomed};
+                IsZoomed(GetParent(hwnd)) != 0
+            }),
+            native_frame: self.chrome_hwnd.get().is_some_and(|hwnd| unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    GetParent, GetWindowLongPtrW, GWL_STYLE, WS_CAPTION,
+                };
+                GetWindowLongPtrW(GetParent(hwnd), GWL_STYLE) & WS_CAPTION as isize != 0
+            }),
             downloads: self.downloads.borrow().len(),
             suggestions: &suggestions,
             zoom: self.zoom.get(),
@@ -792,7 +900,7 @@ impl App {
 
     fn apply_autosave(&self) {
         if let Some(settings) = self.settings_of() {
-            let enabled = self.autosave.get();
+            let enabled = !self.private && self.autosave.get();
             let _ = settings.set_password_autosave_enabled(enabled);
             let _ = settings.set_general_autofill_enabled(enabled);
         }
@@ -874,6 +982,7 @@ impl App {
             controller,
             view,
             loaded: false,
+            local_token: None,
             _registrations: registrations,
         });
         true
@@ -960,6 +1069,7 @@ impl App {
             }
             let _ = view.controller.set_bounds(0, 0, width, content_height);
         }
+        self.layout_browser_menu();
     }
 
     fn show(&self, page_url: &str, html: &str) {
@@ -969,14 +1079,19 @@ impl App {
         // for a document title event that may never come.
         self.set_tab_title(tab_id, &display_title(page_url, self.language.get()));
         self.mark_loaded(tab_id);
-        match self.content_view.borrow().as_ref() {
-            Some(view) => match view.navigate_to_string(html) {
+        let token = trusted_page::nonce();
+        let localized = kitten_shell::localization::localize_document(html, self.language.get());
+        let html = token.as_ref().map_or_else(|| localized.clone(), |nonce| trusted_page::equip(&localized, nonce));
+        self.set_local_token(tab_id, token);
+        self.set_scripts(true);
+        let view = self.content_view.borrow().clone();
+        match view {
+            Some(view) => match view.navigate_to_string(&html) {
                 Ok(()) => stage(&format!("internal page {page_url}: {} bytes", html.len())),
                 Err(error) => eprintln!("[show] {page_url} failed: {error:?}"),
             },
             None => eprintln!("[show] {page_url}: no content view"),
         }
-        self.set_scripts(true);
         self.push();
     }
 
@@ -1000,6 +1115,37 @@ impl App {
     fn show_permissions(&self) {
         let html = permissions_page(self.language.get(), &self.permissions.borrow());
         self.show("kitten://permissions", &html);
+    }
+
+    fn handle_permission(&self, tab_id: usize, args: &PermissionRequestedArgs) {
+        let Some(key) = permission_key(args.kind()) else { return };
+        let Some(origin) = Permissions::normalize_origin(&args.uri()) else { return };
+        if tab_id != self.active_tab_id() || self.view_for(tab_id)
+            .and_then(|view| Permissions::normalize_origin(&view.source())).as_ref() != Some(&origin)
+        {
+            return;
+        }
+        let remembered = self.permissions.borrow().get(&origin, key);
+        let allowed = remembered.unwrap_or_else(|| {
+            let answer = prompt_permission(
+                self.window.get().unwrap_or(std::ptr::null_mut()),
+                &origin,
+                &kitten_shell::permissions::permission_label(key, self.language.get()),
+                self.language.get(),
+            );
+            self.permissions.borrow_mut().remember(&origin, key, answer);
+            self.save_permissions();
+            answer
+        });
+        if allowed {
+            let _ = args.set_state(PermissionState::Allow);
+        }
+    }
+
+    fn save_permissions(&self) {
+        if !self.private {
+            let _ = self.store.save_permissions(&self.permissions.borrow());
+        }
     }
 
     fn show_tabs(&self) {
@@ -1029,6 +1175,7 @@ impl App {
 
     /// Makes `id` the active account and reopens the browser on its profile.
     fn switch_account(&self, id: &str) {
+        if self.private { return; }
         let mut accounts = self.accounts.borrow_mut();
         if !accounts.switch(id) {
             return;
@@ -1040,6 +1187,7 @@ impl App {
 
     /// Adds an account, makes it active and reopens the browser on it.
     fn create_account(&self, name: &str) {
+        if self.private { return; }
         let mut accounts = self.accounts.borrow_mut();
         let Some(account) = accounts.create(name) else {
             stage("account limit reached");
@@ -1053,6 +1201,7 @@ impl App {
 
     /// Deletes an inactive account and its profile folder after confirmation.
     fn delete_account(&self, id: &str) {
+        if self.private { return; }
         let Some(name) = self
             .accounts
             .borrow()
@@ -1076,13 +1225,22 @@ impl App {
         if !confirm(hwnd, &question) {
             return;
         }
-        let mut accounts = self.accounts.borrow_mut();
-        let Some(removed) = accounts.remove(id) else {
+        let mut updated = self.accounts.borrow().clone();
+        let Some(removed) = updated.remove(id) else {
             return;
         };
-        let _ = accounts.save(&self.root);
-        drop(accounts);
-        let _ = std::fs::remove_dir_all(self.root.join(&removed.dir));
+        let Ok(path) = kitten_shell::accounts::checked_profile_dir(&self.root, &removed.dir) else {
+            return;
+        };
+        if path.exists() {
+            if let Err(error) = std::fs::remove_dir_all(path) {
+                eprintln!("[account] profile removal failed: {error}");
+                return;
+            }
+        }
+        if updated.save(&self.root).is_ok() {
+            *self.accounts.borrow_mut() = updated;
+        }
         self.show_accounts();
     }
 
@@ -1099,6 +1257,7 @@ impl App {
     /// Rebuilds the chrome document after a language or engine change.
     fn refresh_chrome(&self) {
         if let Some(view) = self.chrome_view.borrow().as_ref() {
+            self.chrome_document_pending.set(true);
             let _ = view.navigate_to_string(&chrome::html(
                 self.private,
                 search_engine_name(&self.engine.borrow()),
@@ -1118,6 +1277,32 @@ impl App {
     fn show_history(&self) {
         let html = history_page(self.language.get(), &self.history.borrow().entries);
         self.show("kitten://history", &html);
+    }
+
+    fn clear_history(&self) {
+        let hwnd = self.window.get().unwrap_or(std::ptr::null_mut());
+        let question = ui_text(
+            self.language.get(),
+            "Effacer tout l’historique et les pages visitées de l’index local ?",
+            "Clear the whole history and the visited pages from the local index?",
+        );
+        if confirm(hwnd, &question) {
+            self.history.borrow_mut().clear();
+            self.index.borrow_mut().forget_visits();
+            if !self.private {
+                if let Err(error) = self.store.save_history_clear(&self.history.borrow(), &self.index.borrow()) {
+                    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+                    let title: Vec<u16> = "Open Kitten".encode_utf16().chain([0]).collect();
+                    let message: Vec<u16> = format!("{}\n{error}", ui_text(
+                        self.language.get(),
+                        "L’effacement des données locales n’a pas pu être terminé.",
+                        "Local data could not be fully cleared.",
+                    )).encode_utf16().chain([0]).collect();
+                    unsafe { MessageBoxW(hwnd, message.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR); }
+                }
+            }
+            self.show_history();
+        }
     }
 
     fn show_bookmarks(&self) {
@@ -1286,6 +1471,16 @@ impl App {
         paths
     }
 
+    fn completed_download_path(&self, position: usize) -> Option<String> {
+        let path = self.download_paths().get(position)?.clone();
+        let completed = self.downloads.borrow().iter().find(|item| item.path == path)
+            .map(|item| item.operation.state() == windows_webview::DownloadState::Completed)
+            .unwrap_or_else(|| self.saved_downloads.borrow().iter()
+                .any(|item| item.path == path && item.state.eq_ignore_ascii_case("completed")));
+        let file = Path::new(&path);
+        (completed && file.is_absolute() && file.is_file()).then_some(path)
+    }
+
     fn import_bookmarks(&self) {
         use windows_sys::Win32::UI::Controls::Dialogs::{
             GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -1378,6 +1573,10 @@ impl App {
             self.show_settings();
             return true;
         }
+        if lower == "kitten://about" {
+            self.show("kitten://about", &kitten_shell::pages::about_page(language));
+            return true;
+        }
         if lower == "kitten://history" {
             self.show_history();
             return true;
@@ -1408,16 +1607,8 @@ impl App {
             Self::spawn_private();
             return true;
         }
-        if lower == "kitten://action/clearhistory" {
-            self.history.borrow_mut().entries.clear();
-            self.persist();
-            self.show_history();
-            return true;
-        }
-        if lower == "kitten://history/clear" {
-            self.history.borrow_mut().clear();
-            self.persist();
-            self.show_history();
+        if matches!(lower.as_str(), "kitten://action/clearhistory" | "kitten://history/clear") {
+            self.clear_history();
             return true;
         }
         if let Some(position) = lower.strip_prefix("kitten://history/delete/") {
@@ -1458,7 +1649,7 @@ impl App {
         if let Some(position) = lower.strip_prefix("kitten://permissions/revoke/") {
             if let Ok(position) = position.parse::<usize>() {
                 self.permissions.borrow_mut().forget(position);
-                let _ = self.store.save_permissions(&self.permissions.borrow());
+                self.save_permissions();
             }
             self.show_permissions();
             return true;
@@ -1509,17 +1700,22 @@ impl App {
         if lower == "kitten://downloads/clear" {
             self.downloads.borrow_mut().clear();
             self.saved_downloads.borrow_mut().clear();
-            let _ = self.store.save_saved_downloads(&[]);
+            if !self.private {
+                let _ = self.store.save_saved_downloads(&[]);
+            }
             self.push();
             self.show_downloads();
             return true;
         }
         if let Some(position) = lower.strip_prefix("kitten://downloads/open/") {
             if let Ok(position) = position.parse::<usize>() {
-                let path = self.download_paths().get(position).cloned();
-                if let Some(path) = path {
-                    if !open_path(&path) {
-                        let hwnd = self.window.get().unwrap_or(std::ptr::null_mut());
+                if let Some(path) = self.completed_download_path(position) {
+                    let hwnd = self.window.get().unwrap_or(std::ptr::null_mut());
+                    let question = ui_text(self.language.get(),
+                        "Ouvrir ce fichier téléchargé avec Windows ?\n%1",
+                        "Open this downloaded file in Windows?\n%1",
+                    ).replace("%1", &path);
+                    if confirm(hwnd, &question) && !open_path(&path) {
                         let message = ui_text(
                             self.language.get(),
                             "Impossible d’ouvrir %1.",
@@ -1652,6 +1848,7 @@ impl App {
         if self.internal(&target) {
             return;
         }
+        self.set_local_token(tab_id, None);
         stage(&format!("navigate tab {tab_id} -> {target}"));
         self.set_tab_url(tab_id, &target);
         self.mark_loaded(tab_id);
@@ -2326,97 +2523,136 @@ impl App {
         }
     }
 
-    /// Shows the browser menu as a native popup under the mouse pointer.
-    fn open_menu(&self) {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW,
-            SetForegroundWindow, TrackPopupMenu, MF_GRAYED, MF_SEPARATOR, MF_STRING, TPM_LEFTALIGN,
-            TPM_RETURNCMD, TPM_TOPALIGN, WM_NULL,
-        };
-        let Some(hwnd) = self.window.get() else {
-            return;
-        };
-        let menu = unsafe { CreatePopupMenu() };
-        if menu.is_null() {
+    fn layout_browser_menu(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOP, SWP_NOACTIVATE};
+        if !self.menu_open.get() {
             return;
         }
-        let entries = menu_entries(
-            self.language.get(),
-            &self.accounts.borrow().active_account().name,
-        );
-        for (index, entry) in entries.iter().enumerate() {
-            let label: Vec<u16> = entry
-                .label()
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            let (flags, id) = match entry {
-                MenuEntry::Separator => (MF_SEPARATOR, 0),
-                MenuEntry::Header(_) => (MF_STRING | MF_GRAYED, 0),
-                // Ids are positions, so a selection maps straight back to its entry.
-                MenuEntry::Item(..) => (MF_STRING, index + 1),
-            };
-            unsafe {
-                AppendMenuW(menu, flags, id, label.as_ptr());
-            }
-        }
-        let mut point = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        let Some((hwnd, controller)) = self.browser_menu.borrow().as_ref()
+            .map(|menu| (menu.hwnd, menu.controller.clone())) else {
+            return;
+        };
+        let (width, height) = self.measured_size();
+        let top = chrome::TABS_HEIGHT + chrome::TOOLBAR_HEIGHT;
+        let menu_width = (width - 16).clamp(1, 370);
+        let menu_height = (height - top - 8).clamp(1, 580);
         unsafe {
-            GetCursorPos(&mut point);
-            SetForegroundWindow(hwnd);
+            SetWindowPos(hwnd, HWND_TOP, (width - menu_width - 8).max(0), top,
+                menu_width, menu_height, SWP_NOACTIVATE);
         }
-        let selected = unsafe {
-            TrackPopupMenu(
-                menu,
-                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
-                point.x,
-                point.y,
-                0,
+        let _ = controller.set_bounds(0, 0, menu_width, menu_height);
+    }
+
+    fn close_browser_menu(&self) {
+        if !self.menu_open.replace(false) {
+            return;
+        }
+        let hwnd = self.browser_menu.borrow().as_ref().map(|menu| menu.hwnd);
+        if let Some(hwnd) = hwnd {
+            unsafe { ShowWindow(hwnd, SW_HIDE); }
+        }
+    }
+
+    fn create_browser_menu(&self) -> Option<BrowserMenu> {
+        let parent = self.window.get()?;
+        let environment = self.environment.borrow();
+        let environment = environment.as_ref()?;
+        let hwnd = create_child(parent, &self.class.borrow(), 0, 0, 1, 1);
+        if hwnd.is_null() {
+            return None;
+        }
+        // As with tab views, WebView2 must see a visible host at creation
+        // time or it can navigate without ever painting its contents.
+        unsafe {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        let result: windows_webview::Result<BrowserMenu> = (|| {
+            let controller = unsafe { environment.create_controller_with_options_for_hwnd(
                 hwnd,
-                std::ptr::null(),
-            )
-        };
-        unsafe {
-            DestroyMenu(menu);
-            // Standard menu dismissal: keeps the owner window responsive.
-            PostMessageW(hwnd, WM_NULL, 0, 0);
-        }
-        if selected > 0 {
-            if let Some(MenuEntry::Item(command, _)) = entries.get(selected as usize - 1) {
-                command.run(self);
+                &ControllerOptions::new().profile_name("OpenKittenChrome")
+                    .default_background_color(Color { r: 0x19, g: 0x19, b: 0x2b, a: 255 }),
+            ) }?;
+            let view = controller.webview()?;
+            let settings = view.settings()?;
+            settings.set_default_context_menus_enabled(false)?;
+            settings.set_dev_tools_enabled(false)?;
+            let document_pending = Rc::new(Cell::new(false));
+            let navigation = restrict_chrome_navigation(&view, &document_pending)?;
+            let app = self.clone();
+            let message = view.on_web_message_received(move |args| {
+                if args.source() != "about:blank" {
+                    return;
+                }
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&args.web_message_as_json()) else {
+                    return;
+                };
+                if !app.menu_open.get() {
+                    return;
+                }
+                match value.get("action").and_then(|action| action.as_str()) {
+                    Some("ready") => {
+                        let controller = app.browser_menu.borrow().as_ref()
+                            .map(|menu| menu.controller.clone());
+                        if let Some(controller) = controller {
+                            let _ = controller.move_focus(windows_webview::MoveFocusReason::Programmatic);
+                        }
+                    }
+                    Some("close") => app.close_browser_menu(),
+                    Some("select") => {
+                        app.close_browser_menu();
+                        let index = value.get("index").and_then(|index| index.as_u64())
+                            .and_then(|index| usize::try_from(index).ok());
+                        if let Some(index) = index {
+                            let entries = menu_entries(app.language.get(), &app.accounts.borrow().active_account().name);
+                            if let Some(MenuEntry::Item(command, _)) = entries.get(index) {
+                                app.enqueue(BrowserAction::Menu(*command));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            })?;
+            let app = self.clone();
+            let lost_focus = controller.on_lost_focus(move || app.close_browser_menu())?;
+            Ok(BrowserMenu { hwnd, controller: Rc::new(controller), view, document_pending,
+                _events: vec![navigation, message, lost_focus] })
+        })();
+        match result {
+            Ok(menu) => Some(menu),
+            Err(error) => {
+                eprintln!("[menu] could not initialize menu: {error:?}");
+                unsafe { DestroyWindow(hwnd); }
+                None
             }
         }
     }
 
-    fn about(&self) {
-        if let Some(hwnd) = self.window.get() {
-            let text = ui_text(
-                self.language.get(),
-                "Open Kitten 2.0 — navigateur Rust, un moteur de rendu par onglet.\n\
-                 Aucune télémétrie, aucune synchronisation distante.\n\
-                 Comptes locaux : chaque profil garde ses données sur ce disque.\n\
-                 Recherche : Kitten Search par défaut.",
-                "Open Kitten 2.0 — Rust browser, one renderer per tab.\n\
-                 No telemetry, no remote sync.\n\
-                 Local accounts: every profile keeps its data on this disk.\n\
-                 Search: Kitten Search by default.",
-            );
-            let message: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-            let caption: Vec<u16> = ui_text(
-                self.language.get(),
-                "À propos d'Open Kitten",
-                "About Open Kitten",
-            )
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+    fn open_menu(&self) {
+        if self.menu_open.get() {
+            self.close_browser_menu();
+            return;
+        }
+        if self.browser_menu.borrow().is_none() {
+            let Some(menu) = self.create_browser_menu() else { return };
+            *self.browser_menu.borrow_mut() = Some(menu);
+        }
+        let entries = menu_entries(self.language.get(), &self.accounts.borrow().active_account().name);
+        let rows: Vec<_> = entries.iter().enumerate().map(|(index, entry)| {
+            let action = matches!(entry, MenuEntry::Item(..)).then_some(index);
+            (action, entry.label())
+        }).collect();
+        let renderer = self.browser_menu.borrow().as_ref()
+            .map(|menu| (menu.hwnd, menu.view.clone(), menu.document_pending.clone()));
+        if let Some((hwnd, view, document_pending)) = renderer {
+            self.menu_open.set(true);
+            self.layout_browser_menu();
             unsafe {
-                let _ = windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                    hwnd,
-                    message.as_ptr(),
-                    caption.as_ptr(),
-                    0,
-                );
+                ShowWindow(hwnd, SW_SHOW);
+            }
+            document_pending.set(true);
+            if view.navigate_to_string(&chrome::menu_html(&rows)).is_err() {
+                document_pending.set(false);
+                self.close_browser_menu();
             }
         }
     }
@@ -2561,7 +2797,7 @@ impl MenuCommand {
             Self::Settings => app.show_settings(),
             Self::ZoomReset => app.reset_zoom(),
             Self::ImportBookmarks => app.import_bookmarks(),
-            Self::About => app.about(),
+            Self::About => app.open_tab("kitten://about"),
             Self::Quit => quit(),
         }
     }
@@ -2576,7 +2812,7 @@ enum MenuEntry {
 }
 
 impl MenuEntry {
-    /// The text handed to Win32; empty for a separator.
+    /// The displayed text, or an empty string for a separator.
     fn label(&self) -> &str {
         match self {
             Self::Separator => "",
@@ -2585,9 +2821,7 @@ impl MenuEntry {
     }
 }
 
-/// The browser menu in display order. It is drawn as a native popup, so it can
-/// never be clipped by the chrome strip, and the popup ids live only for the
-/// duration of one [`App::open_menu`] call.
+/// The browser menu in display order.
 fn menu_entries(language: UiLanguage, account: &str) -> Vec<MenuEntry> {
     let text = |french: &str, english: &str| ui_text(language, french, english);
     vec![
@@ -2699,6 +2933,7 @@ fn install_tab_handlers(
                     app.protection.get(),
                 ) {
                     NavigationDecision::Allow => {
+                        app.set_local_token(tab_id, None);
                         app.set_tab_url(tab_id, &target);
                         app.index_visit(&target, "");
                         app.history.borrow_mut().record(
@@ -2719,6 +2954,7 @@ fn install_tab_handlers(
                         }
                     }
                     NavigationDecision::Block => {
+                        app.set_local_token(tab_id, None);
                         let _ = args.set_cancel(true);
                         let html = error_page(
                             app.language.get(),
@@ -2733,11 +2969,10 @@ fn install_tab_handlers(
                             app.push();
                         }
                     }
-                    NavigationDecision::Internal(page) => {
+                    NavigationDecision::Internal(_) => {
+                        // Web content cannot dispatch native commands through
+                        // navigation. Trusted pages use the authenticated bridge.
                         let _ = args.set_cancel(true);
-                        if tab_id == app.active_tab_id() {
-                            app.internal(&page);
-                        }
                     }
                 }
             })
@@ -2796,34 +3031,12 @@ fn install_tab_handlers(
         let app = app.clone();
         if let Ok(registration) =
             view.on_permission_requested(move |args: PermissionRequestedArgs| {
-                if !args.is_user_initiated() {
-                    let _ = args.set_state(PermissionState::Deny);
-                    return;
-                }
-                let origin = Permissions::normalize_origin(&args.uri());
-                let permission = permission_label(args.kind(), app.language.get());
-                let remembered = app.permissions.borrow().get(&origin, &permission);
-                let allowed = match remembered {
-                    Some(answer) => answer,
-                    None => {
-                        let answer = prompt_permission(
-                            app.window.get().unwrap_or(std::ptr::null_mut()),
-                            &origin,
-                            &permission,
-                            app.language.get(),
-                        );
-                        app.permissions
-                            .borrow_mut()
-                            .remember(&origin, &permission, answer);
-                        let _ = app.store.save_permissions(&app.permissions.borrow());
-                        answer
+                let _ = args.set_state(PermissionState::Deny);
+                if args.is_user_initiated() && permission_key(args.kind()).is_some() {
+                    if let Ok(deferral) = args.defer() {
+                        app.enqueue(BrowserAction::Permission(tab_id, args, deferral));
                     }
-                };
-                let _ = args.set_state(if allowed {
-                    PermissionState::Allow
-                } else {
-                    PermissionState::Deny
-                });
+                }
             })
         {
             registrations.push(registration);
@@ -2836,11 +3049,10 @@ fn install_tab_handlers(
         if let Ok(registration) =
             view.on_new_window_requested(move |args: NewWindowRequestedArgs| {
                 let target = args.uri();
-                if target.is_empty() {
-                    return;
-                }
                 let _ = args.set_handled(true);
-                app.open_tab(&target);
+                if args.is_user_initiated() && kitten_engine::is_safe_web_url(&target) {
+                    app.enqueue(BrowserAction::OpenTab(target));
+                }
             })
         {
             registrations.push(registration);
@@ -2879,33 +3091,14 @@ fn install_tab_handlers(
         let app = app.clone();
         if let Ok(registration) =
             view.on_web_message_received(move |args: WebMessageReceivedArgs| {
-                let current = app.tab(tab_id).map(|tab| tab.url).unwrap_or_default();
-                if !current.starts_with("kitten://") || tab_id != app.active_tab_id() {
+                let source = args.source();
+                if source != "about:blank" {
                     return;
                 }
-                let Ok(value) =
-                    serde_json::from_str::<serde_json::Value>(&args.web_message_as_json())
-                else {
-                    return;
-                };
-                match value.get("cmd").and_then(|field| field.as_str()) {
-                    Some("search") => {
-                        let query = value
-                            .get("q")
-                            .and_then(|field| field.as_str())
-                            .unwrap_or("");
-                        app.run_local_search(query);
+                if let Ok(message) = serde_json::from_str(&args.web_message_as_json()) {
+                    if app.authorizes_local_message(tab_id, &source, &message) {
+                        app.enqueue(BrowserAction::Local { tab_id, source, message });
                     }
-                    Some("account") => {
-                        if value.get("action").and_then(|field| field.as_str()) == Some("create") {
-                            let name = value
-                                .get("name")
-                                .and_then(|field| field.as_str())
-                                .unwrap_or("");
-                            app.create_account(name);
-                        }
-                    }
-                    _ => {}
                 }
             })
         {
@@ -2960,26 +3153,22 @@ fn install_tab_handlers(
                     }
                     (true, 0x54) => {
                         if shift_down() {
-                            app.reopen_closed_tab();
+                            app.enqueue(BrowserAction::ReopenTab);
                         } else {
-                            app.open_tab("kitten://home");
+                            app.enqueue(BrowserAction::OpenTab("kitten://home".to_owned()));
                         }
                         true
                     }
                     (true, 0x57) => {
-                        app.close_tab(app.active_index());
+                        app.enqueue(BrowserAction::CloseTab);
                         true
                     }
                     (true, 0x09) => {
-                        if shift_down() {
-                            app.previous_tab();
-                        } else {
-                            app.next_tab();
-                        }
+                        app.enqueue(BrowserAction::CycleTab(shift_down()));
                         true
                     }
                     (true, 0x31..=0x39) => {
-                        app.select_tab((key - 0x30) as usize);
+                        app.enqueue(BrowserAction::SelectTab((key - 0x30) as usize));
                         true
                     }
                     (true, 0x42) => {
@@ -3026,21 +3215,8 @@ fn install_tab_handlers(
                             false
                         }
                     }
-                    (true, 0x2E) => {
-                        if shift_down() {
-                            let hwnd = app.window.get().unwrap_or(std::ptr::null_mut());
-                            let question = ui_text(
-                                app.language.get(),
-                                "Effacer tout l’historique et les pages visitées de l’index local ?",
-                                "Clear the whole history and the visited pages from the local index?",
-                            );
-                            if confirm(hwnd, &question) {
-                                app.history.borrow_mut().clear();
-                                app.index.borrow_mut().forget_visits();
-                                app.persist();
-                                app.show_history();
-                            }
-                        }
+                    (true, 0x2E) if shift_down() => {
+                        app.enqueue(BrowserAction::ClearHistory);
                         true
                     }
                     (true, 0x4E) => {
@@ -3099,9 +3275,9 @@ fn install_tab_handlers(
     // Index the page text for the local engine, and end smoke runs.
     {
         let app = app.clone();
-        if let Ok(registration) = view.on_navigation_completed(move |_| {
-            if app.smoke {
-                quit();
+        if let Ok(registration) = view.on_navigation_completed(move |args| {
+            if let Some(result) = &app.smoke {
+                complete_smoke_navigation(result, SMOKE_CONTENT, "content", args.is_success());
                 return;
             }
             let Some(renderer) = app.view_for(tab_id) else {
@@ -3154,6 +3330,23 @@ fn restore_tabs(store: &Store, prefs: &kitten_shell::Preferences, private: bool)
     }
 }
 
+const SMOKE_CHROME: u8 = 0b01;
+const SMOKE_CONTENT: u8 = 0b10;
+const SMOKE_COMPLETE: u8 = SMOKE_CHROME | SMOKE_CONTENT;
+
+fn complete_smoke_navigation(result: &Cell<u8>, completed: u8, name: &str, success: bool) {
+    if !success {
+        eprintln!("[smoke] {name} navigation failed");
+        result.set(0);
+        quit();
+        return;
+    }
+    result.set(result.get() | completed);
+    if result.get() == SMOKE_COMPLETE {
+        quit();
+    }
+}
+
 /// A WebView2 host for the chrome view: the environment, its controller, the
 /// view and the profile folder the runtime actually accepted.
 struct ChromeRenderer {
@@ -3171,7 +3364,9 @@ struct ChromeRenderer {
 /// when the controller is created, so the controller itself is the test.
 fn start_chrome_renderer(hwnd: Hwnd, profile_dir_name: &str) -> Option<ChromeRenderer> {
     for root in data_dir_candidates() {
-        let profile_dir = root.join(profile_dir_name);
+        let Ok(profile_dir) = kitten_shell::accounts::checked_profile_dir(&root, profile_dir_name) else {
+            continue;
+        };
         if let Err(error) = std::fs::create_dir_all(&profile_dir) {
             eprintln!(
                 "[profile] {} could not be created: {error}",
@@ -3241,8 +3436,97 @@ fn start_chrome_renderer(hwnd: Hwnd, profile_dir_name: &str) -> Option<ChromeRen
     None
 }
 
+fn restrict_chrome_navigation(view: &WebView, pending: &Rc<Cell<bool>>) -> windows_webview::Result<EventRegistration> {
+    let pending = pending.clone();
+    view.on_navigation_starting(move |args| {
+        let target = args.uri();
+        if target.is_empty() || target == "about:blank" {
+            return;
+        }
+        // NavigateToString emits a synthetic data URL when navigation starts,
+        // while messages from the finished document report about:blank.
+        if !target.starts_with("data:text/html") || !pending.replace(false) {
+            let _ = args.set_cancel(true);
+        }
+    })
+}
+
+fn render_engine_home(width: u32) -> kitten_engine::Canvas {
+    let html = home_page(UiLanguage::English, false, "kitten", Index::bundled().len(), &[]);
+    // The preview has no CSS variables, gradients or interactive widgets.
+    let html = html.replacen(
+        "</style>",
+        "body { background:#0b0c1a; color:#fbfaff } h1 { color:#c6b0ff }
+         .sub, .tile span, .langs a { color:#c1c3d6 }
+         .tile { color:#fbfaff } button { background:#c6b0ff } input { display:none }
+         </style>",
+        1,
+    );
+    kitten_engine::render_document(&html, width)
+}
+
+fn preview_engine() -> windows_webview::Result<()> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BeginPaint, EndPaint, StretchDIBits, BITMAPINFO, BI_RGB, DIB_RGB_COLORS, PAINTSTRUCT,
+        SRCCOPY,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_PAINT;
+
+    let canvas = render_engine_home(900);
+    let (width, height) = (canvas.width() as i32, canvas.height() as i32);
+    let pixels = kitten_shell::presenter::to_dib_bottom_up(&canvas);
+    let mut info: BITMAPINFO = unsafe { std::mem::zeroed() };
+    info.bmiHeader.biSize = std::mem::size_of_val(&info.bmiHeader) as u32;
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    let _window = Window::new("Open Kitten - Engine Preview")
+        .size(960, 720)
+        .on_message(move |hwnd, message, _, _| {
+            if message != WM_PAINT {
+                return None;
+            }
+            let (client_width, client_height) = client_size(hwnd);
+            let scale = (client_width as f64 / width as f64)
+                .min(client_height as f64 / height as f64);
+            unsafe {
+                let mut paint: PAINTSTRUCT = std::mem::zeroed();
+                let dc = BeginPaint(hwnd, &mut paint);
+                StretchDIBits(
+                    dc, 0, 0, (width as f64 * scale) as i32, (height as f64 * scale) as i32,
+                    0, 0, width, height, pixels.as_ptr().cast(), &info, DIB_RGB_COLORS, SRCCOPY,
+                );
+                EndPaint(hwnd, &paint);
+            }
+            Some(0)
+        })
+        .create()?;
+    run();
+    Ok(())
+}
+
 fn main() -> windows_webview::Result<()> {
     let arguments: Vec<String> = std::env::args().collect();
+    if let Some(output) = arguments
+        .iter()
+        .find_map(|argument| argument.strip_prefix("--engine-render="))
+    {
+        let canvas = render_engine_home(1200);
+        if let Err(error) = std::fs::write(output, canvas.to_png()) {
+            eprintln!("could not write engine render {}: {error}", output);
+            std::process::exit(1);
+        }
+        println!(
+            "kitten-engine rendered {}x{} to {}",
+            canvas.width(),
+            canvas.height(),
+            output
+        );
+        return Ok(());
+    }
     if arguments.iter().any(|argument| argument == "--self-test") {
         std::process::exit(selfcheck::run());
     }
@@ -3265,6 +3549,9 @@ fn main() -> windows_webview::Result<()> {
              Options:\n\
              \t--private             open a private window\n\
              \t--search=<query>      open a local Kitten Search result page\n\
+             \t--engine              show a static native Kitten Engine preview\n\
+             \t--native-frame        use the Windows title bar and Snap Layouts\n\
+             \t--engine-render=<png> render the local home page with kitten-engine and exit\n\
              \t--self-test           run the headless checks and exit\n\
              \t--ui-smoke-test       open the browser and exit after the first page\n\
              \t--private-smoke-test  same, in private mode\n\
@@ -3274,11 +3561,16 @@ fn main() -> windows_webview::Result<()> {
         );
         return Ok(());
     }
+    if arguments.iter().any(|argument| argument == "--engine") {
+        return preview_engine();
+    }
     // Accounts decide which profile folder is used; the first account keeps the
     // historical `Default` folder, so existing data stays where it was.
+    let ui_smoke = arguments.iter().any(|argument| argument == "--ui-smoke-test");
+    let private_smoke = arguments.iter().any(|argument| argument == "--private-smoke-test");
+    let private = private_smoke || arguments.iter().any(|argument| argument == "--private");
     let root = data_dir();
-    let accounts = Accounts::load(&root);
-    let _ = accounts.save(&root);
+    let accounts = if private { Accounts::load_read_only(&root) } else { Accounts::load(&root) };
     let account = accounts.active_account().clone();
     let preferred_profile = root.join(&account.dir);
     stage(&format!(
@@ -3295,14 +3587,14 @@ fn main() -> windows_webview::Result<()> {
         )
     };
     stage(&format!("per-monitor DPI awareness = {dpi}"));
-    let ui_smoke = arguments
-        .iter()
-        .any(|argument| argument == "--ui-smoke-test");
-    let private_smoke = arguments
-        .iter()
-        .any(|argument| argument == "--private-smoke-test");
-    let private = private_smoke || arguments.iter().any(|argument| argument == "--private");
-    let smoke = ui_smoke || private_smoke;
+    let smoke = (ui_smoke || private_smoke).then(|| Rc::new(Cell::new(0)));
+    if smoke.is_some() {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(30));
+            eprintln!("[smoke] the browser did not complete startup within 30 seconds");
+            std::process::exit(1);
+        });
+    }
 
     // WebView2 must be created on a single-threaded apartment (STA). The window
     // crate does not initialize COM for us, so do it before any WebView2 call.
@@ -3317,8 +3609,9 @@ fn main() -> windows_webview::Result<()> {
     }
 
     let chrome_height = chrome::height(
-        Store::open(&preferred_profile)
-            .load_prefs()
+        kitten_shell::accounts::checked_profile_dir(&root, &account.dir)
+            .map(|path| Store::open(&path).load_prefs())
+            .unwrap_or_default()
             .show_bookmarks_bar,
     );
     let app_slot: Rc<RefCell<Option<App>>> = Rc::new(RefCell::new(None));
@@ -3327,21 +3620,45 @@ fn main() -> windows_webview::Result<()> {
     stage(&format!(
         "work area {screen_width}x{screen_height} — window {window_width}x{window_height}"
     ));
+    let custom_frame = std::env::var_os("OPEN_KITTEN_NATIVE_FRAME").is_none()
+        && !arguments.iter().any(|argument| argument == "--native-frame");
     let window = Window::new("Open Kitten")
         .size(window_width, window_height)
+        .on_message(move |hwnd, message, wparam, lparam| {
+            if custom_frame {
+                custom_frame_message(hwnd, message, wparam, lparam)
+            } else {
+                None
+            }
+        })
         .on_resize({
             let app_slot = app_slot.clone();
             move |width, height| {
                 if let Some(app) = app_slot.borrow().as_ref() {
                     app.size.set((width, height));
                     app.layout();
+                    app.push();
                 }
             }
         })
         .create()?;
     let window_hwnd = window.hwnd();
+    unsafe {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            LoadIconW, SendMessageW, ICON_BIG, WM_SETICON,
+        };
+        let instance = GetModuleHandleW(std::ptr::null());
+        // Resource ID 1 matches assets/icon.rc.
+        let icon = LoadIconW(instance, 1_usize as *const u16);
+        if !icon.is_null() {
+            SendMessageW(window_hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
+        }
+    }
     // The browser paints its own title bar.
-    remove_system_title_bar(window_hwnd);
+    if custom_frame {
+        remove_system_title_bar(window_hwnd);
+    }
     stage("window created");
     let (width, height) = client_size(window_hwnd);
     stage(&format!("client area {width}x{height}"));
@@ -3353,11 +3670,17 @@ fn main() -> windows_webview::Result<()> {
     stage("chrome child created");
 
     let Some(renderer) = start_chrome_renderer(chrome_hwnd, &account.dir) else {
-        eprintln!(
-            "[startup] WebView2 could not open any profile folder. \
-             Set OPEN_KITTEN_DATA_DIR to a writable folder and retry."
-        );
-        return Ok(());
+        let message = "Open Kitten could not start WebView2. Check that the Microsoft Edge WebView2 Evergreen Runtime is installed and the Open Kitten data folder is writable.";
+        eprintln!("[startup] {message}");
+        if smoke.is_none() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+            let message: Vec<u16> = message.encode_utf16().chain([0]).collect();
+            let title: Vec<u16> = "Open Kitten".encode_utf16().chain([0]).collect();
+            unsafe {
+                MessageBoxW(window_hwnd, message.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+            }
+        }
+        std::process::exit(1);
     };
     let ChromeRenderer {
         environment,
@@ -3375,11 +3698,18 @@ fn main() -> windows_webview::Result<()> {
     let active = store.load_session().active_index(tabs.len());
     let last_id = tabs.iter().map(|tab| tab.id).max().unwrap_or(1);
     let first_url = tabs[active].url.clone();
-    let _ = chrome_view.navigate_to_string(&chrome::html(
+    let chrome_document_pending = Rc::new(Cell::new(true));
+    let mut registrations = vec![restrict_chrome_navigation(&chrome_view, &chrome_document_pending)?];
+    if let Some(result) = smoke.clone() {
+        registrations.push(chrome_view.on_navigation_completed(move |args| {
+            complete_smoke_navigation(&result, SMOKE_CHROME, "toolbar", args.is_success());
+        })?);
+    }
+    chrome_view.navigate_to_string(&chrome::html(
         private,
         search_engine_name(&normalized_search_engine(&prefs.search_engine)),
         language_from_code(&prefs.language),
-    ));
+    ))?;
     unsafe {
         let _ = ShowWindow(chrome_hwnd, SW_SHOW);
     }
@@ -3387,17 +3717,21 @@ fn main() -> windows_webview::Result<()> {
     let app = App {
         store: store.clone(),
         private,
-        smoke,
+        smoke: smoke.clone(),
         tabs: Rc::new(RefCell::new(tabs)),
         views: Rc::new(RefCell::new(Vec::new())),
         next_id: Rc::new(Cell::new(last_id)),
         active: Rc::new(Cell::new(active)),
         environment: Rc::new(RefCell::new(Some(environment))),
         chrome_view: Rc::new(RefCell::new(Some(chrome_view.clone()))),
+        chrome_document_pending,
         content_view: Rc::new(RefCell::new(None)),
         chrome_controller: Rc::new(RefCell::new(Some(chrome_controller))),
         window: Rc::new(Cell::new(Some(window_hwnd))),
         chrome_hwnd: Rc::new(Cell::new(Some(chrome_hwnd))),
+        browser_menu: Rc::new(RefCell::new(None)),
+        menu_open: Rc::new(Cell::new(false)),
+        pending_actions: Rc::new(RefCell::new(VecDeque::new())),
         class: Rc::new(RefCell::new(class)),
         size: Rc::new(Cell::new((width, height))),
         url: Rc::new(RefCell::new(first_url)),
@@ -3409,15 +3743,15 @@ fn main() -> windows_webview::Result<()> {
         autosave: Rc::new(Cell::new(prefs.password_autosave)),
         language: Rc::new(Cell::new(language_from_code(&prefs.language))),
         engine: Rc::new(RefCell::new(normalized_search_engine(&prefs.search_engine))),
-        history: Rc::new(RefCell::new(store.load_history())),
+        history: Rc::new(RefCell::new(if private { History::default() } else { store.load_history() })),
         bookmarks: Rc::new(RefCell::new(store.load_bookmarks())),
         downloads: Rc::new(RefCell::new(Vec::new())),
-        saved_downloads: Rc::new(RefCell::new(store.load_saved_downloads())),
+        saved_downloads: Rc::new(RefCell::new(if private { Vec::new() } else { store.load_saved_downloads() })),
         closed: Rc::new(RefCell::new(Vec::new())),
-        permissions: Rc::new(RefCell::new(Permissions::load(&profile_dir))),
+        permissions: Rc::new(RefCell::new(if private { Permissions::default() } else { Permissions::load(&profile_dir) })),
         last_index_save: Rc::new(Cell::new(None)),
         index: Rc::new(RefCell::new(
-            store.load_search_index().merged_with_bundled(),
+            if private { Index::bundled() } else { store.load_search_index().merged_with_bundled() },
         )),
         accounts: Rc::new(RefCell::new(accounts)),
         root: Rc::new(
@@ -3429,19 +3763,19 @@ fn main() -> windows_webview::Result<()> {
         zoom: Rc::new(Cell::new(normalized_zoom(prefs.default_zoom))),
     };
 
-    let mut registrations = Vec::new();
-
     // Chrome ⇄ Rust bridge.
     {
         let app = app.clone();
         registrations.push(chrome_view.on_web_message_received(
             move |args: WebMessageReceivedArgs| {
+                if args.source() != "about:blank" {
+                    return;
+                }
                 let message = args.web_message_as_json();
                 stage(&format!("web message: {message}"));
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) {
-                    app.command(&value);
+                    app.enqueue(BrowserAction::Chrome(value));
                 }
-                app.push();
             },
         )?);
     }
@@ -3464,8 +3798,43 @@ fn main() -> windows_webview::Result<()> {
         app.navigate(&address);
     }
 
-    run();
+    // WebView2 serializes its callbacks. Creating a view (or running a
+    // modal window loop) from one would wait for that callback to return.
+    windows_window::run_with(|| {
+        let next = app.pending_actions.borrow_mut().pop_front();
+        if let Some(action) = next {
+            match action {
+                BrowserAction::Chrome(value) => app.command(&value),
+                BrowserAction::Menu(command) => command.run(&app),
+                BrowserAction::Local { tab_id, source, message } => {
+                    app.local_message(tab_id, &source, &message);
+                }
+                BrowserAction::OpenTab(target) => app.open_tab(&target),
+                BrowserAction::ReopenTab => app.reopen_closed_tab(),
+                BrowserAction::CloseTab => app.close_tab(app.active_index()),
+                BrowserAction::CycleTab(true) => app.previous_tab(),
+                BrowserAction::CycleTab(false) => app.next_tab(),
+                BrowserAction::SelectTab(position) => app.select_tab(position),
+                BrowserAction::ClearHistory => app.clear_history(),
+                BrowserAction::Permission(tab_id, args, deferral) => {
+                    app.handle_permission(tab_id, &args);
+                    let _ = deferral.complete();
+                }
+            }
+            app.push();
+        }
+        Ok(!app.pending_actions.borrow().is_empty())
+    })?;
     drop(registrations);
+    app.menu_open.set(false);
+    app.browser_menu.borrow_mut().take();
+    if let Some(result) = smoke {
+        if result.get() != SMOKE_COMPLETE {
+            eprintln!("[smoke] browser closed before both views finished loading");
+            std::process::exit(1);
+        }
+        println!("[smoke] toolbar and first tab loaded ({})", if private { "private" } else { "standard" });
+    }
     app.persist();
     Ok(())
 }

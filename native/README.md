@@ -3,7 +3,7 @@
 Open Kitten 2.0's native code is Rust:
 
 - `kitten-engine` — HTML parser, CSS, layout primitives and URL policy in pure
-  Rust with no dependencies. It serves Kitten Safe View.
+  Rust. It serves Kitten Safe View and a static Win32 preview.
 - `kitten-security-core` — tracking-host and tracking-parameter filtering,
   linked directly, so protection is always present.
 - `kitten-shell` — the browser: a Win32 window hosting two WebView2 views (an
@@ -11,7 +11,9 @@ Open Kitten 2.0's native code is Rust:
   built-in pages, Safe View reader, downloads, session and JSON persistence.
 
 The legacy C++/Qt shell under `native/src` and `native/include` is a reference
-implementation only; `cargo` never builds it.
+implementation only. Its CMake targets are opt-in with
+`-DOPEN_KITTEN_BUILD_LEGACY=ON`. Add `-DOPEN_KITTEN_BUILD_UI=OFF` for the
+legacy engine tests without Qt.
 
 ## Module map (`kitten-shell`)
 

@@ -1,4 +1,4 @@
-//! Pure-Rust browser shell for Open Kitten 2.0.
+//! Pure-Rust browser shell for Open Kitten.
 //!
 //! Replaces the C++/Qt shell. The modules below are the platform-independent
 //! core; the Win32/WebView2 presentation layer lives in `src/main.rs`.

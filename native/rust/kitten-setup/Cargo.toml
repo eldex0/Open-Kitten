@@ -1,6 +1,6 @@
 [package]
 name = "kitten-setup"
-version = "2.0.0"
+version = "1.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Installer for Open Kitten: copies the browser, creates shortcuts and registers an uninstall entry"
@@ -10,4 +10,5 @@ build = "build.rs"
 name = "kitten-setup"
 path = "src/main.rs"
 
-[dependencies]
+[build-dependencies]
+embed-resource = "3"

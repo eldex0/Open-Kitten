@@ -9,7 +9,9 @@
 pub const KITTEN_SEARCH_ENDPOINT: &str = "kitten://search";
 
 /// Every selectable engine, project engine first.
-pub const ENGINES: [&str; 4] = ["kitten", "brave", "qwant", "duckduckgo"];
+pub const ENGINES: [&str; 8] = [
+    "kitten", "brave", "qwant", "duckduckgo", "google", "bing", "ecosia", "startpage",
+];
 
 /// Normalizes a stored search-engine id, defaulting to Kitten Search.
 pub fn normalized_search_engine(engine: &str) -> String {
@@ -27,6 +29,10 @@ pub fn search_engine_name(engine: &str) -> &'static str {
         "kitten" => "Kitten Search",
         "brave" => "Brave Search",
         "qwant" => "Qwant",
+        "google" => "Google",
+        "bing" => "Bing",
+        "ecosia" => "Ecosia",
+        "startpage" => "Startpage",
         _ => "DuckDuckGo",
     }
 }
@@ -37,8 +43,16 @@ pub fn search_endpoint(engine: &str) -> &'static str {
         "kitten" => KITTEN_SEARCH_ENDPOINT,
         "brave" => "https://search.brave.com/search",
         "qwant" => "https://www.qwant.com/",
+        "google" => "https://www.google.com/search",
+        "bing" => "https://www.bing.com/search",
+        "ecosia" => "https://www.ecosia.org/search",
+        "startpage" => "https://www.startpage.com/sp/search",
         _ => "https://duckduckgo.com/",
     }
+}
+
+pub(crate) fn search_parameter(engine: &str) -> &'static str {
+    if engine == "startpage" { "query" } else { "q" }
 }
 
 /// Percent-encodes input over the unreserved set (`A-Z a-z 0-9 - . _ ~`).
@@ -85,7 +99,7 @@ pub fn percent_decode(input: &str) -> String {
 
 /// Builds a search URL for `query` using `engine`.
 pub fn search_url(engine: &str, query: &str) -> String {
-    format!("{}?q={}", search_endpoint(engine), percent_encode(query))
+    format!("{}?{}={}", search_endpoint(engine), search_parameter(engine), percent_encode(query))
 }
 
 #[cfg(test)]
@@ -149,6 +163,10 @@ mod tests {
         assert_eq!(
             search_url("duckduckgo", "kitten browser"),
             "https://duckduckgo.com/?q=kitten%20browser"
+        );
+        assert_eq!(
+            search_url("startpage", "chat & chien"),
+            "https://www.startpage.com/sp/search?query=chat%20%26%20chien"
         );
     }
 }

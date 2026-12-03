@@ -7,7 +7,7 @@
 use crate::accounts::Accounts;
 use crate::localization::{ui_text, UiLanguage};
 use crate::prefs::ZOOM_CHOICES;
-use crate::search::{search_endpoint, search_engine_name};
+use crate::search::{search_endpoint, search_engine_name, search_parameter, ENGINES};
 
 /// Escapes the four HTML metacharacters.
 pub(crate) fn html_escape(value: &str) -> String {
@@ -42,9 +42,9 @@ fn template(source: &str, values: &[(&str, String)]) -> String {
 /// works even when a custom-scheme form navigation is refused.
 const SEARCH_FORM_SCRIPT: &str = r#"<script>
 (function(){var f=document.querySelector('form');
-if(!f||!window.chrome||!window.chrome.webview)return;
+if(!f||!window.__kittenPost)return;
 f.addEventListener('submit',function(e){var i=f.querySelector('input[name=q]');
-if(!i)return;e.preventDefault();window.chrome.webview.postMessage({cmd:'search',q:i.value})})})();
+if(!i)return;e.preventDefault();window.__kittenPost({cmd:'search',q:i.value})})})();
 </script>"#;
 
 const PAGE_STYLE: &str = r#":root{color-scheme:dark;--bg:#0b0c1a;--surface:#19192b;--text:#fbfaff;
@@ -299,7 +299,7 @@ border:1px solid var(--border);background:rgba(255,255,255,.03)}
 </style></head><body><main class="page">
 <h1>Open Kitten</h1>
 <p class="sub">%TAGLINE%</p>
-<form action="%ENDPOINT%" method="get"><input name="q" autofocus autocomplete="off" placeholder="%PROMPT%"><button type="submit">%BUTTON%</button></form>
+<form action="%ENDPOINT%" method="get"><input name="%PARAMETER%" autofocus autocomplete="off" placeholder="%PROMPT%"><button type="submit">%BUTTON%</button></form>
 <div class="grid">%CARDS%</div>
 %RECENT%
 <div class="langs">%LANGUAGES%</div>
@@ -316,7 +316,48 @@ border:1px solid var(--border);background:rgba(255,255,255,.03)}
             ("%LANGUAGES%", languages),
             ("%CARD%", escape(&private_card)),
             ("%MODE%", escape(&mode)),
-            ("%FORM%", SEARCH_FORM_SCRIPT.to_owned()),
+            ("%PARAMETER%", search_parameter(search_engine).to_owned()),
+            ("%FORM%", if local { SEARCH_FORM_SCRIPT.to_owned() } else { String::new() }),
+        ],
+    )
+}
+
+/// Builds the browser's About page with the shared internal theme.
+pub fn about_page(language: UiLanguage) -> String {
+    let text = |french, english| escape(&ui_text(language, french, english));
+    template(
+        r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>%TITLE%</title><style>%STYLE%
+.about{animation:about-in 180ms ease-out both}
+.about .tag{display:inline-block;font-size:12px;padding:4px 10px}
+.about h1{font-size:clamp(34px,6vw,58px);letter-spacing:-.05em}
+.about .card h2{color:var(--bright);font-size:15px;letter-spacing:normal;text-transform:none}
+@keyframes about-in{from{opacity:.65;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.about{animation:none}}
+</style><main class="wrap about"><a class="back" href="kitten://home">← Open Kitten</a>
+<h1>Open Kitten</h1><p><span class="tag">%VERSION%</span></p><p class="lead">%LEAD%</p>
+<section class="card"><h2>%NEXT%</h2><p>%ROADMAP%</p></section>
+<section class="card"><h2>Kitten Search</h2><p>%SEARCH%</p>
+<p><a class="opt" href="kitten://settings">%SETTINGS%</a></p></section>
+</main>"#,
+        &[
+            ("%STYLE%", PAGE_STYLE.to_owned()),
+            ("%TITLE%", text("À propos d’Open Kitten", "About Open Kitten")),
+            ("%VERSION%", escape(env!("CARGO_PKG_VERSION"))),
+            ("%LEAD%", text(
+                "Un navigateur Windows écrit en Rust, sans télémétrie ni synchronisation distante. Les profils et leurs données restent sur cet ordinateur.",
+                "A Windows browser written in Rust, with no telemetry or remote sync. Profiles and their data stay on this computer.",
+            )),
+            ("%NEXT%", text("Kitten Search 2.0 est en préparation", "Kitten Search 2.0 is in development")),
+            ("%ROADMAP%", text(
+                "La prochaine version de notre moteur de recherche local est en cours de développement.",
+                "The next version of our local search engine is in development.",
+            )),
+            ("%SEARCH%", text(
+                "Kitten Search est le moteur local par défaut. Si tu choisis un moteur externe, celui-ci reçoit les recherches que tu lui adresses.",
+                "Kitten Search is the default local engine. If you choose an external provider, it receives the searches you send to it.",
+            )),
+            ("%SETTINGS%", text("Choisir un moteur de recherche", "Choose a search engine")),
         ],
     )
 }
@@ -452,7 +493,7 @@ pub fn settings_page(
     }
 
     let mut engines = String::new();
-    for engine in ["kitten", "brave", "qwant", "duckduckgo"] {
+    for engine in ENGINES {
         let active = engine == search_engine;
         let tag = if engine == "kitten" {
             " <span class='tag'>LOCAL</span>"
@@ -563,6 +604,9 @@ pub fn settings_page(
 .keys{display:grid;grid-template-columns:1fr 1fr;gap:7px 22px;font-size:13px}
 .key{display:flex;align-items:center;gap:10px;color:#aeb5c6}
 .key kbd{min-width:78px;text-align:center;background:#12141b;border:1px solid #2f3546;border-bottom-width:2px;border-radius:6px;padding:2px 7px;font-family:inherit;font-size:11.5px;color:#dfe3ec}
+.wrap{animation:settings-in 180ms ease-out both}
+@keyframes settings-in{from{opacity:.65;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.wrap{animation:none}}
 @media(max-width:620px){.keys{grid-template-columns:1fr}}
 </style></head><body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a><h1>%TITLE%</h1>
 <p class="lead">%LEAD%</p>
@@ -763,7 +807,7 @@ pub fn accounts_page(language: UiLanguage, accounts: &Accounts) -> String {
 <script>(function(){{var f=document.getElementById('new-account');if(!f)return;
 f.addEventListener('submit',function(e){{e.preventDefault();var i=document.getElementById('account-name');
 if(!i||!window.chrome||!window.chrome.webview)return;
-window.chrome.webview.postMessage({{cmd:'account',action:'create',name:i.value}});}});}})();</script>"#,
+window.__kittenPost?.({{cmd:'account',action:'create',name:i.value}});}});}})();</script>"#,
         escape(&ui_text(language, "Nom du compte", "Account name")),
         escape(&ui_text(language, "Créer", "Create")),
     );
@@ -964,7 +1008,7 @@ pub fn permissions_page(
              <div class='url'>{permission}</div></div>{decision}\
              <a class='del' href='kitten://permissions/revoke/{index}' title='{revoke}'>✕</a></div>",
             origin = escape(&entry.origin),
-            permission = escape(&entry.permission),
+            permission = escape(&crate::permissions::permission_label(&entry.permission, language)),
             decision = decision,
             revoke = escape(&ui_text(language, "Oublier ce choix", "Forget this choice")),
         ));
@@ -1195,6 +1239,7 @@ mark{background:#3b3f7a;color:#fff;border-radius:3px;padding:0 2px}
 <h1>Kitten Search</h1>
 <form class="q" action="kitten://search" method="get"><input name="q" value="%QUERY%" autocomplete="off" autofocus><button type="submit">%BUTTON%</button></form>
 <p class="stats">%STATS%</p>
+<details class="card"><summary>%SEARCH_HELP%</summary><p>%SEARCH_SYNTAX%</p></details>
 %BODY%
 %FORM%
 </main></body></html>"#,
@@ -1205,6 +1250,12 @@ mark{background:#3b3f7a;color:#fff;border-radius:3px;padding:0 2px}
                 escape(&ui_text(language, "Rechercher", "Search")),
             ),
             ("%STATS%", escape(&stats)),
+            ("%SEARCH_HELP%", escape(&ui_text(language, "Affiner la recherche", "Refine your search"))),
+            ("%SEARCH_SYNTAX%", escape(&ui_text(
+                language,
+                "Utilise des guillemets pour une expression, -mot pour l’exclure, site:example.org pour un domaine ou intitle:mot pour un titre.",
+                "Use quotes for phrases, -word to exclude a word, site:example.org to filter a domain, or intitle:word to filter titles.",
+            ))),
             ("%PAGE_TITLE%", escape(&page_title)),
             ("%BODY%", body),
             ("%QUERY%", escape(query)),
@@ -1286,7 +1337,9 @@ pub fn index_page(language: UiLanguage, index: &crate::local_search::Index) -> S
 .title{font-size:13.5px;font-weight:600}.meta{float:right;color:#7f879b;font-size:11.5px}
 .url{color:#8d95a9;font-size:12px;word-break:break-all}.empty{color:#8d95a9}
 </style></head><body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a>
-<h1>%TITLE%</h1><p class="lead">%SUMMARY%</p>%ROWS%
+<h1>%TITLE%</h1><p class="lead">%SUMMARY%</p>
+<p class="lead">%CATALOGUE% <a href="https://netapi.com/top-1-mln-websites/">NetAPI</a> ·
+<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>%ROWS%
 <p class="lead" style="margin-top:22px"><a class="opt" href="kitten://action/forgetvisits">%FORGET%</a></p>
 </main></body></html>"#,
         &[
@@ -1296,6 +1349,11 @@ pub fn index_page(language: UiLanguage, index: &crate::local_search::Index) -> S
             ),
             ("%STYLE%", PAGE_STYLE.to_owned()),
             ("%SUMMARY%", escape(&summary)),
+            ("%CATALOGUE%", escape(&ui_text(
+                language,
+                "Catalogue hors ligne : les domaines NetAPI sont indexés par leur nom. Le texte des pages peut s’ajouter pendant ta navigation.",
+                "Offline catalogue: NetAPI domains are indexed by name. Page text can be added as you browse.",
+            ))),
             ("%ROWS%", rows),
             (
                 "%FORGET%",
@@ -1357,8 +1415,8 @@ mod tests {
     #[test]
     fn permissions_page_lists_every_decision_and_a_revoke_link() {
         let mut permissions = crate::permissions::Permissions::default();
-        permissions.remember("meet.example", "la caméra", true);
-        permissions.remember("maps.example", "votre position", false);
+        permissions.remember("https://meet.example", "camera", true);
+        permissions.remember("https://maps.example", "geolocation", false);
         let page = permissions_page(UiLanguage::French, &permissions);
         assert!(page.contains("meet.example"));
         assert!(page.contains("kitten://permissions/revoke/0"));
@@ -1441,6 +1499,20 @@ mod tests {
         assert!(page.contains("Search with Qwant"));
         assert!(page.contains("https://www.qwant.com/"));
         assert!(page.contains("Private window"));
+        let startpage = home_page(UiLanguage::English, false, "startpage", 0, &[]);
+        assert!(startpage.contains(r#"action="https://www.startpage.com/sp/search""#));
+        assert!(startpage.contains(r#"name="query""#));
+        assert!(!startpage.contains("window.chrome.webview.postMessage"));
+    }
+
+    #[test]
+    fn about_uses_the_internal_theme_and_distinguishes_the_current_version() {
+        let page = about_page(UiLanguage::French);
+        assert!(page.contains("--bg:#0b0c1a"));
+        assert!(page.contains(env!("CARGO_PKG_VERSION")));
+        assert!(page.contains("Kitten Search 2.0 est en préparation"));
+        assert!(!page.contains("Open Kitten 2.0 est en préparation"));
+        assert!(page.contains("href=\"kitten://settings\""));
     }
 
     #[test]

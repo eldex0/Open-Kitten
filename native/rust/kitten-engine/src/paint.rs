@@ -1,15 +1,13 @@
 //! Software paint layer for Kitten Engine.
 //!
 //! `layout` produces geometry (boxes and text fragments); this module turns it
-//! into pixels. There is no GPU and no external crate: a `Canvas` is an RGBA8
-//! buffer, and `to_png` writes a valid PNG using stored (uncompressed) DEFLATE
-//! blocks so the output can be inspected and diffed in tests.
+//! into an RGBA8 software buffer. `to_png` compresses it for inspection.
 
 use crate::css::{compute_style, parse_css, ComputedStyle};
 use crate::dom::{Node, NodeType};
 use crate::font;
 use crate::html::{collect_style_text, parse_html};
-use crate::layout::{layout_with_font_in, Fragment, LayoutResult};
+use crate::layout::{layout_with_font_in, BoxFragment, Fragment, LayoutResult};
 
 /// An 8-bit RGBA colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,6 +240,37 @@ impl Canvas {
         self.fill_rect(x + width - thickness, y, thickness, height, color);
     }
 
+    fn paint_rounded_box(&mut self, block: &BoxFragment) {
+        let half_width = block.width / 2.0;
+        let half_height = block.height / 2.0;
+        let radius = block.border_radius.min(half_width).min(half_height);
+        let background = Color::parse(&block.background_color);
+        let border = Color::parse(&block.border_color);
+        let cx = block.x + half_width;
+        let cy = block.y + half_height;
+        for row in (block.y.floor() as i32).max(0)
+            ..((block.y + block.height).ceil() as i32).min(self.height as i32)
+        {
+            for col in (block.x.floor() as i32).max(0)
+                ..((block.x + block.width).ceil() as i32).min(self.width as i32)
+            {
+                let dx = (col as f32 + 0.5 - cx).abs() - (half_width - radius);
+                let dy = (row as f32 + 0.5 - cy).abs() - (half_height - radius);
+                let distance = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
+                if distance <= 0.0 {
+                    if let Some(color) = background {
+                        self.blend(col, row, color);
+                    }
+                    if block.border_width > 0.0 && distance > -block.border_width {
+                        if let Some(color) = border {
+                            self.blend(col, row, color);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Draws `text` with the built-in bitmap font at the fragment's style.
     pub fn draw_text(&mut self, text: &str, x: f32, y: f32, style: &ComputedStyle) {
         let Some(color) = Color::parse(&style.color) else {
@@ -305,7 +334,8 @@ impl Canvas {
         header.extend_from_slice(&[8, 6, 0, 0, 0]);
         let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
         push_chunk(&mut png, b"IHDR", &header);
-        push_chunk(&mut png, b"IDAT", &zlib_stored(&raw));
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+        push_chunk(&mut png, b"IDAT", &compressed);
         push_chunk(&mut png, b"IEND", &[]);
         png
     }
@@ -323,16 +353,6 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-fn adler32(data: &[u8]) -> u32 {
-    let mut low: u32 = 1;
-    let mut high: u32 = 0;
-    for byte in data {
-        low = (low + u32::from(*byte)) % 65_521;
-        high = (high + low) % 65_521;
-    }
-    (high << 16) | low
-}
-
 fn push_chunk(output: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
     output.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     let mut body = Vec::with_capacity(4 + payload.len());
@@ -340,27 +360,6 @@ fn push_chunk(output: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
     body.extend_from_slice(payload);
     output.extend_from_slice(&body);
     output.extend_from_slice(&crc32(&body).to_be_bytes());
-}
-
-/// Wraps `data` in a zlib stream made of stored (uncompressed) DEFLATE blocks.
-fn zlib_stored(data: &[u8]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(data.len() + data.len() / 65_535 * 5 + 16);
-    output.extend_from_slice(&[0x78, 0x01]);
-    let blocks: Vec<&[u8]> = if data.is_empty() {
-        vec![&[]]
-    } else {
-        data.chunks(65_535).collect()
-    };
-    let total = blocks.len();
-    for (index, block) in blocks.iter().enumerate() {
-        output.push(if index + 1 == total { 1 } else { 0 });
-        let length = block.len() as u16;
-        output.extend_from_slice(&length.to_le_bytes());
-        output.extend_from_slice(&(!length).to_le_bytes());
-        output.extend_from_slice(block);
-    }
-    output.extend_from_slice(&adler32(data).to_be_bytes());
-    output
 }
 
 fn background_of(rules: &[crate::css::Rule], root: Option<&Node>, fallback: Color) -> Color {
@@ -383,6 +382,10 @@ pub fn paint_layout(layout: &LayoutResult, width: u32, background: Color) -> Can
     let height = (layout.content_height.ceil() as u32).clamp(32, 65_536);
     let mut canvas = Canvas::new(width, height, background);
     for block in &layout.boxes {
+        if block.border_radius > 0.0 {
+            canvas.paint_rounded_box(block);
+            continue;
+        }
         if let Some(color) = Color::parse(&block.background_color) {
             canvas.fill_rect(block.x, block.y, block.width, block.height, color);
         }
@@ -410,7 +413,7 @@ fn paint_fragment(canvas: &mut Canvas, fragment: &Fragment) {
 }
 
 /// Parses `html`, lays it out at `width` and paints it. This is the entry point
-/// the browser uses to render its own `kitten://` pages with Kitten Engine.
+/// used by the browser's static engine preview.
 pub fn render_document(html: &str, width: u32) -> Canvas {
     render_document_with_viewport(html, width, (width as f32 * 0.75) as u32)
 }
@@ -456,6 +459,25 @@ mod tests {
     }
 
     #[test]
+    fn a_rounded_box_clears_its_corners_and_keeps_its_border() {
+        let background = Color::rgba(255, 255, 255, 255);
+        let mut canvas = Canvas::new(12, 12, background);
+        canvas.paint_rounded_box(&BoxFragment {
+            x: 0.0,
+            y: 0.0,
+            width: 12.0,
+            height: 12.0,
+            border_radius: 5.0,
+            border_width: 1.0,
+            background_color: "#00ff00".into(),
+            border_color: "#ff0000".into(),
+        });
+        assert_eq!(canvas.pixel(0, 0), Some(background));
+        assert_eq!(canvas.pixel(6, 0), Some(Color::rgba(255, 0, 0, 255)));
+        assert_eq!(canvas.pixel(6, 6), Some(Color::rgba(0, 255, 0, 255)));
+    }
+
+    #[test]
     fn png_has_a_valid_signature_and_is_deterministic() {
         let mut canvas = Canvas::new(8, 8, Color::rgba(255, 255, 255, 255));
         canvas.fill_rect(0.0, 0.0, 4.0, 4.0, Color::rgba(255, 0, 0, 255));
@@ -465,6 +487,10 @@ mod tests {
             &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
         );
         assert_eq!(first, canvas.to_png());
-        assert_eq!(zlib_stored(b"abc").len(), 2 + 5 + 3 + 4);
+        let length = u32::from_be_bytes(first[33..37].try_into().unwrap()) as usize;
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&first[41..41 + length]).unwrap();
+        assert_eq!(raw.len(), 8 * (1 + 8 * 4));
+        assert_eq!(&raw[1..5], &[255, 0, 0, 255]);
+        assert_eq!(&raw[17..21], &[255, 255, 255, 255]);
     }
 }

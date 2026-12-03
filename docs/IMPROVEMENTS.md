@@ -1,10 +1,8 @@
 # Open Kitten — improvement pass (2.1)
 
-This pass ships **131 verified improvements** towards the 200 requested.
-Everything below is implemented in the working tree and covered by `cargo test
--p kitten-shell` (132 library tests + 5 binary tests) and `open-kitten.exe
---self-test` (18 checks). Items that are designed but not implemented yet are
-listed at the end so the count is honest.
+This page records 131 implemented changes from the 2.1 development pass.
+Use the verification commands below to check the current tree. The open
+backlog is listed separately at the end.
 
 ## A. Security and robustness (24)
 
@@ -171,12 +169,13 @@ listed at the end so the count is honest.
 ## Verification
 
 ```
-cargo test -p kitten-shell        # 132 library + 5 binary tests
+cargo test --locked --manifest-path native/rust/Cargo.toml --workspace
+cargo test --locked --manifest-path kitten-search-rs/Cargo.toml
 cargo build --release --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten
 ./native/rust/target/release/open-kitten.exe --self-test
 ```
 
-## Not done yet (the remaining ~94)
+## Open backlog
 
 - Tab groups, vertical tabs, tab discard (freeing background renderers).
 - Download pause/resume.

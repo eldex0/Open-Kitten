@@ -7,13 +7,32 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use crate::localization::{ui_text, UiLanguage};
+
+fn permission_text(key: &str) -> Option<(&'static str, &'static str)> {
+    Some(match key {
+        "microphone" => ("le microphone", "the microphone"),
+        "camera" => ("la caméra", "the camera"),
+        "geolocation" => ("votre position", "your location"),
+        "notifications" => ("les notifications", "notifications"),
+        "clipboard-read" => ("le presse-papiers", "the clipboard"),
+        "multiple-downloads" => ("plusieurs téléchargements automatiques", "multiple automatic downloads"),
+        "file-read-write" => ("vos fichiers", "your files"),
+        _ => return None,
+    })
+}
+
+pub fn permission_label(key: &str, language: UiLanguage) -> String {
+    let (french, english) = permission_text(key).unwrap_or(("Permission inconnue", "Unknown permission"));
+    ui_text(language, french, english)
+}
 
 /// One remembered decision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionEntry {
-    /// Lower-case host, or the raw URI when it has no host.
+    /// Full serialized HTTP(S) origin.
     pub origin: String,
-    /// Localized permission label shown in the dialog.
+    /// Stable, language-independent permission identifier.
     pub permission: String,
     pub allowed: bool,
 }
@@ -28,7 +47,13 @@ pub struct Permissions {
 impl Permissions {
     /// Loads the profile's decisions.
     pub fn load(profile_dir: &Path) -> Permissions {
-        crate::store::Store::open(profile_dir).load_permissions()
+        let mut permissions = crate::store::Store::open(profile_dir).load_permissions();
+        // A host-only legacy grant cannot be assigned to an origin safely.
+        permissions.entries.retain(|entry| {
+            Self::normalize_origin(&entry.origin).as_deref() == Some(&entry.origin)
+                && permission_text(&entry.permission).is_some()
+        });
+        permissions
     }
 
     /// Persists the decisions.
@@ -36,13 +61,13 @@ impl Permissions {
         crate::store::Store::open(profile_dir).save_permissions(self)
     }
 
-    /// The origin key used for a page URI: its lower-case host, or the URI when
-    /// no host can be parsed.
-    pub fn normalize_origin(uri: &str) -> String {
-        url::Url::parse(uri)
-            .ok()
-            .and_then(|parsed| parsed.host_str().map(|host| host.to_ascii_lowercase()))
-            .unwrap_or_else(|| uri.trim().to_ascii_lowercase())
+    /// The origin key used for a web page. Opaque origins cannot hold grants.
+    pub fn normalize_origin(uri: &str) -> Option<String> {
+        let parsed = url::Url::parse(uri).ok()?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return None;
+        }
+        Some(parsed.origin().ascii_serialization())
     }
 
     /// The remembered answer for one origin and permission.
@@ -112,13 +137,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn origins_are_lower_case_hosts() {
+    fn origins_include_scheme_and_non_default_port() {
         assert_eq!(
             Permissions::normalize_origin("https://Meet.Example.ORG/room/1"),
-            "meet.example.org"
+            Some("https://meet.example.org".into())
         );
-        assert_eq!(Permissions::normalize_origin("kitten://home"), "home");
-        assert_eq!(Permissions::normalize_origin("  "), "");
+        assert_eq!(Permissions::normalize_origin("http://meet.example.org:8080/"), Some("http://meet.example.org:8080".into()));
+        assert_eq!(Permissions::normalize_origin("kitten://home"), None);
+        assert_eq!(Permissions::normalize_origin("  "), None);
     }
 
     #[test]

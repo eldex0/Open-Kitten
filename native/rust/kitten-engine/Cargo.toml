@@ -9,3 +9,4 @@ description = "Kitten Engine 2.0 safe-view renderer: HTML parser, CSS, layout an
 crate-type = ["rlib"]
 
 [dependencies]
+miniz_oxide = "0.9"

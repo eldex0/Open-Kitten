@@ -81,6 +81,14 @@ impl Default for LengthContext {
     }
 }
 
+/// Display modes supported by the software layout engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Display {
+    Block,
+    Inline,
+    None,
+}
+
 /// Parsed CSS declarations relevant to the engine.
 #[derive(Debug, Clone, Default)]
 pub struct Declarations {
@@ -93,8 +101,10 @@ pub struct Declarations {
     pub italic: Option<bool>,
     pub underline: Option<bool>,
     pub hidden: Option<bool>,
+    pub display: Option<Display>,
     pub border_color: Option<String>,
     pub border_width: Option<Length>,
+    pub border_radius: Option<Length>,
 }
 
 /// A single parsed CSS rule (simple and descendant selectors).
@@ -118,8 +128,10 @@ pub struct ComputedStyle {
     pub italic: bool,
     pub underline: bool,
     pub hidden: bool,
+    pub display: Option<Display>,
     pub border_color: String,
     pub border_width: f32,
+    pub border_radius: f32,
 }
 
 impl Default for ComputedStyle {
@@ -134,8 +146,10 @@ impl Default for ComputedStyle {
             italic: false,
             underline: false,
             hidden: false,
+            display: None,
             border_color: "transparent".to_owned(),
             border_width: 0.0,
+            border_radius: 0.0,
         }
     }
 }
@@ -176,8 +190,24 @@ fn assign(declarations: &mut Declarations, name: &str, value: &str) {
                 declarations.underline = Some(true);
             }
         }
-        "display" => declarations.hidden = Some(lower(&value) == "none"),
+        "display" => {
+            if let Some(display) = match lower(&value).as_str() {
+                "block" => Some(Display::Block),
+                "inline" => Some(Display::Inline),
+                "none" => Some(Display::None),
+                _ => None,
+            } {
+                declarations.display = Some(display);
+            }
+        }
         "visibility" => declarations.hidden = Some(lower(&value) == "hidden"),
+        "border-radius" => {
+            if let Some(radius) = Length::parse(&value) {
+                if !matches!(radius, Length::Percent(_)) {
+                    declarations.border_radius = Some(radius);
+                }
+            }
+        }
         "border" | "border-color" | "border-width" => {
             let mut width: Option<Length> = None;
             let mut color: Option<String> = None;
@@ -349,11 +379,17 @@ fn apply(style: &mut ComputedStyle, values: &Declarations, context: &LengthConte
     if let Some(value) = values.hidden {
         style.hidden = value;
     }
+    if let Some(value) = values.display {
+        style.display = Some(value);
+    }
     if let Some(value) = &values.border_color {
         style.border_color = value.clone();
     }
     if let Some(value) = values.border_width {
         style.border_width = value.resolve(context).min(32.0);
+    }
+    if let Some(value) = values.border_radius {
+        style.border_radius = value.resolve(context).max(0.0);
     }
 }
 
@@ -452,6 +488,8 @@ pub fn compute_style_with_ancestors(
     let mut style = inherited.clone();
     style.margin_px = 0.0;
     style.padding_px = 0.0;
+    style.display = None;
+    style.border_radius = 0.0;
     match node.name.as_str() {
         "p" | "ul" | "ol" | "blockquote" | "section" | "form" | "table" | "pre" => {
             style.margin_px = 10.0;

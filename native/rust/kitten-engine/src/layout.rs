@@ -46,6 +46,7 @@ pub struct BoxFragment {
     pub background_color: String,
     pub border_color: String,
     pub border_width: f32,
+    pub border_radius: f32,
 }
 
 impl BoxFragment {
@@ -179,10 +180,16 @@ fn layout_node<'a>(
     } else {
         inherited.clone()
     };
-    if style.hidden {
+    use crate::css::Display;
+    if style.hidden || style.display == Some(Display::None) {
         return;
     }
-    let block = node.node_type == NodeType::Document || BLOCKS.contains(&node.name.as_str());
+    let block = node.node_type == NodeType::Document
+        || match style.display {
+            Some(Display::Block) => true,
+            Some(Display::Inline | Display::None) => false,
+            None => BLOCKS.contains(&node.name.as_str()),
+        };
     // Children are inset by the parent's margin and padding on both sides, so
     // text never lands on a card's border.
     let child_left = left + style.margin_px + style.padding_px;
@@ -203,6 +210,7 @@ fn layout_node<'a>(
             background_color: style.background_color.clone(),
             border_color: style.border_color.clone(),
             border_width: style.border_width,
+            border_radius: style.border_radius,
         };
         if candidate.visible() {
             result.boxes.push(candidate);
@@ -236,6 +244,7 @@ fn layout_node<'a>(
             },
             border_color: String::new(),
             border_width: 0.0,
+            border_radius: 0.0,
         });
         cursor.y += height;
         cursor.used();
@@ -263,6 +272,7 @@ fn layout_node<'a>(
                 background_color: "#e9ecf3".to_owned(),
                 border_color: "#9aa3b8".to_owned(),
                 border_width: 1.0,
+                border_radius: style.border_radius,
             });
             cursor.used();
             cursor.x += width;
@@ -319,6 +329,7 @@ fn layout_node<'a>(
             background_color: style.background_color.clone(),
             border_color: style.border_color.clone(),
             border_width: style.border_width,
+            border_radius: style.border_radius,
         };
         if candidate.visible() && candidate.width >= 1.0 {
             result.boxes.push(candidate);
@@ -435,6 +446,21 @@ mod tests {
             width: text.chars().count() as f32 * style.font_size_px * 0.55,
             height: font::line_height(style.font_size_px),
         }
+    }
+
+    #[test]
+    fn display_rules_override_tag_defaults_and_hide_descendants() {
+        let document = parse_html(
+            concat!(
+                "<body><span style='display:block'>First</span>",
+                "<span>Second</span><div style='display:inline'>Third</div>",
+                "<div style='display:none'><p>Hidden</p></div></body>",
+            ),
+        );
+        let layout = layout_document(&document, &[], 400.0, &measure);
+        assert_eq!(layout.fragments.len(), 3);
+        assert!(layout.fragments[0].y < layout.fragments[1].y);
+        assert_eq!(layout.fragments[1].y, layout.fragments[2].y);
     }
 
     #[test]

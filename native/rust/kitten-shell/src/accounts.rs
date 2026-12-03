@@ -6,6 +6,7 @@
 //! active; switching an account restarts the browser on the other profile.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,36 @@ pub const ACCOUNTS_FILE: &str = "accounts.json";
 pub const FIRST_DIR: &str = "Default";
 /// How many accounts one installation may hold.
 pub const MAX_ACCOUNTS: usize = 8;
+
+fn valid_account_directory(name: &str) -> bool {
+    name == FIRST_DIR || (2..=MAX_ACCOUNTS + 1).any(|index| name == format!("compte-{index}"))
+}
+
+/// Resolves an application-owned directory without accepting path aliases
+/// or Windows junctions as account folders.
+pub fn checked_profile_dir(root: &Path, name: &str) -> io::Result<PathBuf> {
+    if !valid_account_directory(name) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid profile directory name"));
+    }
+    let path = root.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "profile is a reparse point"));
+                }
+            }
+            if !metadata.is_dir() || path.canonicalize()?.parent() != Some(root.canonicalize()?.as_path()) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "profile directory is outside its root"));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Ok(path)
+}
 
 /// One local account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,16 +85,18 @@ impl Default for Accounts {
 impl Accounts {
     /// Loads the account list, creating the default account on first run.
     pub fn load(root: &Path) -> Accounts {
-        if let Ok(bytes) = fs::read(root.join(ACCOUNTS_FILE)) {
-            if let Ok(accounts) = serde_json::from_slice::<Accounts>(&bytes) {
-                if accounts.is_consistent() {
-                    return accounts;
-                }
-            }
+        let accounts = Self::load_read_only(root);
+        if !root.join(ACCOUNTS_FILE).exists() {
+            let _ = accounts.save(root);
         }
-        let accounts = Accounts::default();
-        let _ = accounts.save(root);
         accounts
+    }
+
+    pub fn load_read_only(root: &Path) -> Accounts {
+        fs::read(root.join(ACCOUNTS_FILE)).ok()
+            .and_then(|bytes| serde_json::from_slice::<Accounts>(&bytes).ok())
+            .filter(Accounts::is_consistent)
+            .unwrap_or_default()
     }
 
     /// Writes the account list.
@@ -75,10 +108,16 @@ impl Accounts {
 
     fn is_consistent(&self) -> bool {
         !self.accounts.is_empty()
+            && self.accounts.len() <= MAX_ACCOUNTS
             && self
                 .accounts
                 .iter()
-                .all(|account| !account.id.is_empty() && !account.dir.is_empty())
+                .enumerate()
+                .all(|(index, account)| {
+                    valid_account_directory(&account.dir)
+                        && account.id == if account.dir == FIRST_DIR { "default" } else { &account.dir }
+                        && self.accounts[..index].iter().all(|other| other.dir != account.dir)
+                })
             && self
                 .accounts
                 .iter()
@@ -166,6 +205,17 @@ mod tests {
             .join("target")
             .join("test-accounts")
             .join(format!("{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn loaded_account_paths_must_be_unique_managed_folders() {
+        let mut accounts = Accounts::default();
+        accounts.accounts[0].dir = "unmanaged".to_owned();
+        assert!(!accounts.is_consistent());
+        assert!(checked_profile_dir(Path::new("profiles"), "unmanaged").is_err());
+        let mut accounts = Accounts::default();
+        accounts.accounts.push(accounts.accounts[0].clone());
+        assert!(!accounts.is_consistent());
     }
 
     #[test]

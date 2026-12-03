@@ -20,6 +20,70 @@ pub fn height(show_bookmarks: bool) -> i32 {
     TABS_HEIGHT + TOOLBAR_HEIGHT + if show_bookmarks { BOOKMARKS_HEIGHT } else { 0 }
 }
 
+/// The trusted document hosted by the browser's in-window menu view.
+pub fn menu_html(rows: &[(Option<usize>, &str)]) -> String {
+    // Escaping '<' also prevents an account name from closing the script tag.
+    let rows = serde_json::to_string(rows).expect("menu rows serialize").replace('<', "\\u003c");
+    const DOCUMENT: &str = r##"<!doctype html><meta charset="utf-8"><style>
+    :root{color-scheme:dark;font:13px 'Segoe UI',system-ui,sans-serif;color:#fbfaff}
+    *{box-sizing:border-box}
+    body{margin:0;background:#19192b}
+    nav{min-height:100vh;padding:7px;background:linear-gradient(145deg,#272044,#19192b 58%,#15282e);
+        border:1px solid #49425f;border-radius:12px}
+    nav.enter{animation:appear 155ms ease-out both}
+    @keyframes appear{from{opacity:.55;transform:translateY(-5px)}to{opacity:1;transform:none}}
+    @media(prefers-reduced-motion:reduce){nav.enter{animation:none}}
+    button,.header{display:flex;width:100%;padding:5px 9px;min-height:24px}
+    button{align-items:center;justify-content:space-between;gap:12px;color:inherit;font:inherit;
+        border:0;border-radius:7px;background:none;text-align:left;cursor:pointer}
+    button:hover,button:focus-visible{background:#3a3057;color:#fff;outline:1px solid #9164ed}
+    .header{color:#c6b0ff;overflow-wrap:anywhere}
+    kbd{font:inherit;color:#c1c3d6;white-space:nowrap;font-size:11px}
+    hr{border:0;border-top:1px solid #49425f;margin:3px 4px}
+    </style><nav id="menu"></nav><script>
+    const post = (action, index) => window.chrome.webview.postMessage({action,index});
+    const menu = document.getElementById('menu');
+    let buttons = [];
+    for (const [index, label] of __ROWS__) {
+      if (index === null) {
+        const row = document.createElement(label ? 'div' : 'hr');
+        row.className = 'header';
+        row.textContent = label;
+        menu.append(row);
+        continue;
+      }
+      const button = document.createElement('button');
+      const [name, shortcut] = label.split('\t');
+      const span = document.createElement('span');
+      span.textContent = name;
+      button.append(span);
+      if (shortcut) {
+        const key = document.createElement('kbd');
+        key.textContent = shortcut;
+        button.append(key);
+      }
+      button.onclick = () => post('select', index);
+      menu.append(button);
+      buttons.push(button);
+    }
+    window.addEventListener('focus', () => {
+      menu.classList.add('enter');
+      if (document.activeElement === document.body) buttons[0]?.focus({preventScroll:true});
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape') { event.preventDefault(); post('close'); return; }
+      const current = buttons.indexOf(document.activeElement);
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        buttons[(current + step + buttons.length) % buttons.length]?.focus();
+      }
+    });
+    post('ready');
+    </script>"##;
+    DOCUMENT.replace("__ROWS__", &rows)
+}
+
 /// One tab as the chrome renders it.
 pub struct TabView {
     pub title: String,
@@ -40,6 +104,8 @@ pub struct ChromeState<'a> {
     pub safe_view: bool,
     pub engine: &'a str,
     pub private: bool,
+    pub maximized: bool,
+    pub native_frame: bool,
     pub downloads: usize,
     /// Address-bar completions: bookmarks first, then recent history.
     pub suggestions: &'a [String],
@@ -71,6 +137,8 @@ pub fn state_json(state: &ChromeState<'_>) -> String {
         "safe_view": state.safe_view,
         "engine": state.engine,
         "private": state.private,
+        "maximized": state.maximized,
+        "native_frame": state.native_frame,
         "downloads": state.downloads,
         "suggestions": state.suggestions,
         "zoom": state.zoom,
@@ -111,7 +179,7 @@ const CHROME_LABELS: [(&str, &str, &str); 18] = [
 /// The chrome document, localized in `language`. `%ENGINE%` is replaced with
 /// the active engine name and `%STRINGS%` with the strings the script uses.
 pub fn html(private: bool, engine_name: &str, language: UiLanguage) -> String {
-    const TEMPLATE: &str = r#"<!doctype html><html><head><meta charset="utf-8">
+    const TEMPLATE: &str = r##"<!doctype html><html lang="%LANG_CODE%"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>chrome</title>
 <style>
 :root{--bg:#0b0c1a;--bar:#141529;--tab:#19192b;--tab-on:#232338;--text:#fbfaff;
@@ -152,9 +220,13 @@ cursor:pointer;border:0;flex:none;line-height:1}
 .topbar{display:flex;align-items:stretch;height:38px;background:transparent;flex:none}
 .dragspace{width:18px;flex:none}
 .winctl{display:flex;align-items:stretch;flex:none}
+.winctl[hidden]{display:none}
 .wc{width:44px;background:transparent;border:0;color:var(--muted);cursor:pointer;font-size:11px;
 line-height:1;display:flex;align-items:center;justify-content:center;flex:none;
 font-family:"Segoe UI Symbol","Segoe UI",sans-serif}
+.nav svg,.wc svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;
+stroke-linecap:round;stroke-linejoin:round;pointer-events:none;vertical-align:middle}
+.wc svg{width:14px;height:14px}
 .wc:hover{background:rgba(255,255,255,.1);color:var(--text)}
 .wc:active{background:rgba(255,255,255,.16)}
 .wc.close:hover{background:rgba(255,181,103,.2);color:var(--warn)}
@@ -212,32 +284,45 @@ width:22px;height:22px;border-radius:5px}
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
 @media (forced-colors: active){.tab.active{border:1px solid ButtonText}.badge{forced-color-adjust:none}}
 </style></head><body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+  <symbol id="i-wcmin" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-wcmax" viewBox="0 0 24 24"><path d="M5 5h14v14H5z"/></symbol>
+  <symbol id="i-wcclose" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m10 5-7 7 7 7M3 12h18"/></symbol>
+  <symbol id="i-fwd" viewBox="0 0 24 24"><path d="m14 5 7 7-7 7M21 12H3"/></symbol>
+  <symbol id="i-reload" viewBox="0 0 24 24"><path d="M20 5v5h-5m5 0a8 8 0 1 0 .1 4"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8M5 10v10h5v-6h4v6h5V10"/></symbol>
+  <symbol id="i-find" viewBox="0 0 24 24"><path d="M15 15l5 5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0z"/></symbol>
+  <symbol id="i-downloads" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+  <symbol id="i-menu-btn" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="i-restore" viewBox="0 0 24 24"><path d="M9 5h10v10M5 9h10v10H5z"/></symbol>
+</svg>
 <div class="chrome">
   <div class="topbar">
     <div class="tabs" id="tabs" role="tablist"></div>
     <div class="dragspace" id="dragspace"></div>
-    <div class="winctl">
-      <button class="wc" id="wcmin" title="%C_WINMIN%" aria-label="%C_WINMIN%">&#8211;</button>
-      <button class="wc" id="wcmax" title="%C_WINMAX%" aria-label="%C_WINMAX%">&#9633;</button>
-      <button class="wc close" id="wcclose" title="%C_WINCLOSE%" aria-label="%C_WINCLOSE%">&#10005;</button>
+    <div class="winctl" id="winctl">
+      <button class="wc" id="wcmin" title="%C_WINMIN%" aria-label="%C_WINMIN%"><svg aria-hidden="true"><use href="#i-wcmin"/></svg></button>
+      <button class="wc" id="wcmax" title="%C_WINMAX%" aria-label="%C_WINMAX%"><svg aria-hidden="true"><use href="#i-wcmax"/></svg></button>
+      <button class="wc close" id="wcclose" title="%C_WINCLOSE%" aria-label="%C_WINCLOSE%"><svg aria-hidden="true"><use href="#i-wcclose"/></svg></button>
     </div>
   </div>
   <div class="toolbar">
-    <button class="nav" id="back" title="%C_BACK% (Alt+←)" aria-label="%C_BACK%">&#8592;</button>
-    <button class="nav" id="fwd" title="%C_FWD% (Alt+→)" aria-label="%C_FWD%">&#8594;</button>
-    <button class="nav" id="reload" title="%C_RELOAD% (F5)" aria-label="%C_RELOAD%">&#8635;</button>
-    <button class="nav" id="home" title="%C_HOME%" aria-label="%C_HOME%">&#8962;</button>
+    <button class="nav" id="back" title="%C_BACK% (Alt+←)" aria-label="%C_BACK%"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
+    <button class="nav" id="fwd" title="%C_FWD% (Alt+→)" aria-label="%C_FWD%"><svg aria-hidden="true"><use href="#i-fwd"/></svg></button>
+    <button class="nav" id="reload" title="%C_RELOAD% (F5)" aria-label="%C_RELOAD%"><svg aria-hidden="true"><use href="#i-reload"/></svg></button>
+    <button class="nav" id="home" title="%C_HOME%" aria-label="%C_HOME%"><svg aria-hidden="true"><use href="#i-home"/></svg></button>
     <div class="urlbar">
       <span class="sec" id="sec" title="%C_SECURITY%"></span>
-      <input id="url" placeholder="%C_PROMPT%" spellcheck="false" aria-label="%C_PROMPT%" list="suggestions" autocomplete="off">
+      <input id="url" dir="auto" placeholder="%C_PROMPT%" spellcheck="false" aria-label="%C_PROMPT%" list="suggestions" autocomplete="off">
       <datalist id="suggestions"></datalist>
       <span class="ic" id="star" title="%C_STAR% (Ctrl+D)" aria-label="%C_STAR%">&#9734;</span>
       <span class="ic shield" id="shield" title="%C_SHIELD%" aria-label="%C_SHIELD%"><span>&#9952;</span><b class="badge" id="badge" style="display:none">0</b></span>
     </div>
     <span class="ic zoom" id="zoom" title="100%"></span>
-    <button class="nav" id="find" title="%C_FIND% (Ctrl+F)" aria-label="%C_FIND%">&#9906;</button>
-    <button class="nav" id="downloads" title="%C_DOWNLOADS% (Ctrl+J)" aria-label="%C_DOWNLOADS%">&#8681;<b class="badge" id="dlbadge" style="display:none">0</b></button>
-    <button class="nav" id="menu-btn" title="%C_MENU%" aria-label="%C_MENU%">&#9776;</button>
+    <button class="nav" id="find" title="%C_FIND% (Ctrl+F)" aria-label="%C_FIND%"><svg aria-hidden="true"><use href="#i-find"/></svg></button>
+    <button class="nav" id="downloads" title="%C_DOWNLOADS% (Ctrl+J)" aria-label="%C_DOWNLOADS%"><svg aria-hidden="true"><use href="#i-downloads"/></svg><b class="badge" id="dlbadge" style="display:none">0</b></button>
+    <button class="nav" id="menu-btn" title="%C_MENU%" aria-label="%C_MENU%"><svg aria-hidden="true"><use href="#i-menu-btn"/></svg></button>
   </div>
   <div class="bookmarks" id="bookmarks"></div>
 </div>
@@ -258,6 +343,8 @@ var state={tabs:[],bookmarks:[]};
 function render(s){
   if(!s||!s.tabs)return;
   state=s;
+  document.getElementById('winctl').hidden=s.native_frame;
+  document.querySelector('#wcmax use').setAttribute('href',s.maximized?'#i-restore':'#i-wcmax');
   var tabs=document.getElementById('tabs');
   tabs.innerHTML='';
   (s.tabs||[]).forEach(function(t,i){
@@ -403,8 +490,8 @@ document.addEventListener('keydown',function(ev){
   if((ev.ctrlKey||ev.metaKey)&&ev.key.toLowerCase()==='f'){ev.preventDefault();openFind()}
   if(ev.key==='Escape'){var f=document.getElementById('findbar');if(f.classList.contains('on'))closeFind()}
 });
-</script></body></html>"#;
-    let mut page = TEMPLATE.to_owned();
+</script></body></html>"##;
+    let mut page = TEMPLATE.replace("%LANG_CODE%", crate::localization::language_code(language));
     for (token, french, english) in CHROME_LABELS {
         page = page.replace(token, &ui_text(language, french, english));
     }
@@ -473,6 +560,8 @@ mod tests {
             safe_view: false,
             engine: "Kitten Search",
             private: true,
+            maximized: true,
+            native_frame: false,
             downloads: 1,
             suggestions: &["https://kitten.example/".to_owned()],
             zoom: 1.25,
@@ -488,6 +577,7 @@ mod tests {
             "\"engine\"",
             "\"private\"",
             "\"downloads\"",
+            "\"maximized\":true",
             "\"zoom\":1.25",
         ] {
             assert!(json.contains(key), "missing {key} in {json}");
@@ -507,7 +597,7 @@ mod tests {
         assert!(!page.contains("%STRINGS%"), "strings injected");
         assert!(
             page.contains("cmd:'menu',action:'open'"),
-            "the menu button asks the shell for a native popup"
+            "the menu button asks the shell to open the menu view"
         );
         assert!(
             !page.contains("querySelectorAll('.mi')"),
@@ -515,7 +605,7 @@ mod tests {
         );
         assert!(
             !page.contains("Importer des favoris"),
-            "menu items stay in the native popup"
+            "menu items are in the separate overlay view"
         );
         assert!(page.contains("window.chrome.webview"));
     }

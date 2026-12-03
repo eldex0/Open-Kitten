@@ -6,10 +6,17 @@ qui reste et comment vérifier. Il ne remplace ni `README.md` (usage) ni
 
 ## En un regard
 
+La version Windows 1.0.0 est disponible en ZIP portable et en installateur.
+Validation locale sur Windows x64 : 180 tests Rust, 9 tests de recherche, 18
+contrôles intégrés, démarrage standard et privé avec vérification du chargement
+des deux vues. Le cycle d'installation, de réinstallation et de désinstallation
+a été testé dans un dossier temporaire avec espaces et accents. La
+désinstallation a préservé le profil et un fichier étranger à l'installation.
+
 | Question | Réponse courte | Détail |
 |---|---|---|
 | Le navigateur est-il en Rust ? | Oui, `native/rust/` (≈14 000 lignes) | le shell C++/Qt existe encore, voir reste 2 |
-| A-t-il son propre moteur ? | Oui, `kitten-engine`, utilisé pour la lecture isolée et la politique d'URL | il ne peint **pas** encore la fenêtre, voir reste 1 |
+| A-t-il son propre moteur ? | Oui, `kitten-engine`, utilisé pour la lecture isolée, la politique d'URL et l'aperçu Win32 | les onglets interactifs passent par WebView2 |
 | A-t-il son propre installeur ? | Oui, `kitten-setup`, sans outil externe | non signé, voir reste 5 |
 | La barre de titre Windows est-elle là ? | Non, le navigateur dessine la sienne | pas de menu d'aimantage, voir reste 4 |
 | Quelle palette ? | celle de kittencode.net | `#0b0c1a`, `#9164ed`, `#c6b0ff`, `#ffb567`, `#a4ffdc` |
@@ -44,7 +51,7 @@ qui reste et comment vérifier. Il ne remplace ni `README.md` (usage) ni
   droit, largeur des images, limite de largeur.
 - `font.rs` : bitmap 5×7, accents repliés sur la lettre de base.
 - `paint.rs` : `Canvas` RGBA, couleurs CSS, fond, bordures, texte, lignes ;
-  PNG écrit sans dépendance (zlib « stored »).
+  PNG compressé avec `miniz_oxide`.
 - `url_policy.rs` : `is_safe_web_url`, partagé avec le shell.
 - `presenter.rs` (dans le shell) : `Canvas` → DIB haut→bas / bas→haut.
 
@@ -56,8 +63,8 @@ qui reste et comment vérifier. Il ne remplace ni `README.md` (usage) ni
   entrée HKCU de désinstallation.
 - `--check` imprime le plan sans rien écrire, `--uninstall` défait tout,
   `--dir <chemin>` change la cible.
-- `packaging/build-rust.ps1` produit `release/OpenKitten-2.0.0-portable.zip` et
-  `release/OpenKitten-2.0.0-setup.exe` ; Inno Setup n'est plus qu'une option
+- `packaging/build-rust.ps1` produit `release/OpenKitten-1.0.0-portable.zip` et
+  `release/OpenKitten-1.0.0-setup.exe` ; Inno Setup n'est plus qu'une option
   (avertissement, plus d'échec).
 
 ### Corrections
@@ -83,55 +90,54 @@ réelle (elle écrit dans le registre et AppData).
 
 ## Ce qui reste
 
+Mise à jour après le chantier 2.1.0. Les résultats chiffrés ci-dessus décrivent
+le point de départ. Le build C++/Qt est accessible par
+`-DOPEN_KITTEN_BUILD_LEGACY=ON`. La CI et le script de distribution vérifient
+aussi l'installeur et la distribution teste séparément `kitten-search-rs`.
+
 ### 1. Brancher le moteur dans la fenêtre — le vrai travail
 
-`kitten_engine::render_document` n'est appelé que par
-`native/rust/kitten-shell/tests/render_pages.rs`. `main.rs` affiche encore
-tout avec WebView2. Tant que ce n'est pas fait, « notre moteur » est vrai pour
-la lecture isolée, faux pour le rendu.
+`--engine` affiche un aperçu Win32 autonome de l'accueil avec
+`kitten_engine::render_document` et `StretchDIBits`. `--engine-render=<png>`
+exporte l'image. Le navigateur interactif continue d'utiliser WebView2.
 
 Chemin proposé, du plus sûr au plus risqué :
 
-1. `presenter::to_dib_bottom_up` + `StretchDIBits` dans un onglet
-   `kitten://` interne (page de diagnostic), à côté de WebView2.
-2. Option `--engine` (ou variable d'environnement) qui peint un document
-   `kitten://` avec le moteur seul, sans toucher au reste.
-3. Comparer visuellement, puis étendre page par page ; WebView2 reste le
-   moteur par défaut jusqu'à ce que la parité soit démontrée.
+1. Comparer l'aperçu avec la page WebView2.
+2. Intégrer le rendu interactif à un onglet de diagnostic.
+3. Étendre page par page après validation de la parité.
 
 ### 2. Le shell C++/Qt legacy
 
-`native/CMakeLists.txt` construit encore `open-kitten-native` (Qt6 Core, Gui,
-Network, Widgets) et `tests/engine_tests.cpp`. Ce n'est plus le navigateur,
-mais le dossier est toujours là. Décision à prendre : le supprimer
-(destructif, plusieurs milliers de lignes) ou le déplacer sous
-`legacy/` et retirer `find_package(Qt6)`.
+Sources conservées sous `native/` pour référence. Le build CMake par défaut
+redirige vers Cargo. Le build historique reste disponible à la demande.
 
 ### 3. Limites connues du moteur
 
 Pas de flexbox ni de grid ; pas de décodeur d'image (boîte de remplacement) ;
-pas de shaping réel (bitmap 5×7, accents repliés) ; pas de `text-align`,
-`position` ni `border-radius` ; pas de conformité html5lib ; PNG en zlib
-« stored » donc lourds (`home.png` 2,1 Mo, `settings.png` 6,2 Mo).
+pas de shaping réel (bitmap 5×7, accents repliés), de `text-align`,
+de `position` ou de conformité html5lib. Un rayon uniforme CSS et la
+compression PNG sont pris en charge.
 
 ### 4. Finitions de la barre maison
 
-Pas de menu d'aimantage Windows 11 au survol du bouton agrandir (il faudrait
-répondre `HTMAXBUTTON` sur une zone native) ; le glyphe reste □ une fois la
-fenêtre agrandie (l'infobulle dit « Agrandir ou restaurer »).
+Le glyphe distingue agrandissement et restauration. `--native-frame` active la
+barre système avec Snap Layouts. Le survol du bouton HTML dans la barre
+maison reste à intégrer.
 
 ### 5. Installeur
 
-Non signé (SmartScreen alertera) ; pas de mise à jour automatique ni de flux
-de releases signé ; installation par utilisateur seulement (HKCU), pas de
-programme par machine ; pas de page d'accueil ni de contrat de licence ;
-désinstallation différée par `cmd` car un exécutable ne peut pas effacer son
-propre dossier ; pas de raccourci Bureau.
+Le packaging accepte un certificat Authenticode et vérifie les signatures.
+L'installeur propose `--license` et retire uniquement ses propres fichiers.
+L'assistant graphique existe et reprend le dossier déjà enregistré lors d'une
+mise à jour. La signature de la publication, la mise à jour automatique,
+l'installation par machine et le raccourci Bureau restent ouverts.
 
 ### 6. Dette de documentation et d'outillage
 
-`kitten-search-rs` n'est pas membre du workspace (testé seulement par la CI).
-`docs/IMPROVEMENTS.md` liste 131 propositions sans tri « fait / reste ».
+`kitten-search-rs` conserve son workspace séparé. La CI et le script de
+distribution lancent ses tests. `docs/IMPROVEMENTS.md` sépare l'historique
+livré du backlog.
 Fichiers non suivis, laissés hors commits : `open-kitten.png`,
 `tools/cdp.mjs`, `tools/list-windows.ps1`, `tools/ui-review.ps1`.
 

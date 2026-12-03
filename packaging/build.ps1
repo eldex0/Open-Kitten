@@ -46,7 +46,7 @@ try {
 
 Invoke-Native $cargoExe @('test', '--manifest-path',
     'native\rust\security_core\Cargo.toml', '--locked')
-$configure = @('-S', '.', '-B', 'build\native')
+$configure = @('-S', '.', '-B', 'build\native', '-DOPEN_KITTEN_BUILD_LEGACY=ON')
 if (-not (Test-Path -LiteralPath 'build\native\CMakeCache.txt')) {
     $vsWhere = Join-Path ${env:ProgramFiles(x86)} `
         'Microsoft Visual Studio\Installer\vswhere.exe'

@@ -7,7 +7,7 @@
 //! BM25 ranks the candidates. Prefix expansion, quoted phrases and the
 //! `site:` / `intitle:` operators work without any network access.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -107,7 +107,7 @@ pub struct Stats {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Postings {
     /// term → `(document position, weighted term frequency)`
-    terms: HashMap<String, Vec<(u32, u16)>>,
+    terms: BTreeMap<String, Vec<(u32, u16)>>,
     lengths: Vec<u32>,
     total_length: u64,
 }
@@ -135,12 +135,9 @@ impl Index {
     /// Adds every bundled entry missing from this index, so an upgraded binary
     /// brings new sites without dropping the user's own entries.
     pub fn merged_with_bundled(mut self) -> Index {
+        let mut known: HashSet<_> = self.documents.iter().map(|doc| doc.url.clone()).collect();
         for document in bundled_documents() {
-            if !self
-                .documents
-                .iter()
-                .any(|existing| existing.url == document.url)
-            {
+            if known.insert(document.url.clone()) {
                 self.insert(document);
             }
         }
@@ -426,8 +423,14 @@ impl Index {
     /// Drops visited pages, keeping the bundled catalogue and bookmarks.
     pub fn forget_visits(&mut self) {
         self.documents
-            .retain(|document| document.origin != Origin::Visited);
+            .retain(|document| document.origin == Origin::Bookmark);
+        for bookmark in &mut self.documents {
+            bookmark.visits = 0;
+            bookmark.body.clear();
+            bookmark.description.clear();
+        }
         self.rebuild();
+        *self = std::mem::take(self).merged_with_bundled();
     }
 
     /// Drops the least useful visited pages once the cap is reached.
@@ -465,6 +468,7 @@ impl Index {
         } else {
             self.postings.total_length as f64 / count
         };
+        let query_host = query.trim().trim_end_matches('.').trim_start_matches("www.");
 
         let mut scores: HashMap<usize, f64> = HashMap::new();
         for term in parsed.terms.iter().chain(parsed.title_terms.iter()) {
@@ -478,11 +482,20 @@ impl Index {
             }
         }
 
+        let excluded: HashSet<_> = parsed.excluded_terms.iter()
+            .filter_map(|term| self.postings.terms.get(term))
+            .flatten()
+            .map(|&(position, _)| position as usize)
+            .collect();
         let mut hits: Vec<(usize, Hit)> = Vec::new();
         for (position, base) in scores {
+            if excluded.contains(&position) {
+                continue;
+            }
             let document = &self.documents[position];
+            let host = document.host();
             if let Some(site) = &parsed.site {
-                let host = fold(&document.host());
+                let host = fold(&host);
                 if !(host == *site || host.ends_with(&format!(".{site}"))) {
                     continue;
                 }
@@ -504,6 +517,16 @@ impl Index {
                 }
             }
             let mut score = base;
+            // Host-only seeds broaden coverage while curated and personal
+            // pages still lead general queries with richer matching content.
+            if document.origin == Origin::Bundled
+                && document.tags.is_empty()
+                && document.description.is_empty()
+                && document.title == host
+                && !query_host.eq_ignore_ascii_case(&host)
+            {
+                score *= 0.2;
+            }
             score += parsed.phrases.len() as f64 * 4.0;
             // A page whose title the query covers almost entirely is the page
             // the user means: this is what puts `wikipédia` on fr.wikipedia
@@ -537,7 +560,7 @@ impl Index {
                     } else {
                         document.title.clone()
                     },
-                    host: fold(&document.host()),
+                    host: fold(&host),
                     url: document.url.clone(),
                     snippet: snippet_for(document, &parsed.terms),
                     score,
@@ -573,18 +596,14 @@ impl Index {
             self.add_posting_scores(list, weight, scores, average_length);
             return;
         }
-        let mut expansions: Vec<&String> = self
+        let expansions = self
             .postings
             .terms
-            .keys()
-            .filter(|term| term.starts_with(token))
-            .take(MAX_EXPANSIONS)
-            .collect();
-        expansions.sort();
-        for term in expansions {
-            if let Some(list) = self.postings.terms.get(term) {
-                self.add_posting_scores(list, weight * PREFIX_WEIGHT, scores, average_length);
-            }
+            .range::<str, _>((std::ops::Bound::Included(token), std::ops::Bound::Unbounded))
+            .take_while(|(term, _)| term.starts_with(token))
+            .take(MAX_EXPANSIONS);
+        for (_, list) in expansions {
+            self.add_posting_scores(list, weight * PREFIX_WEIGHT, scores, average_length);
         }
     }
 
@@ -628,6 +647,7 @@ impl Index {
 #[derive(Debug, Default, PartialEq)]
 struct ParsedQuery {
     terms: Vec<String>,
+    excluded_terms: Vec<String>,
     phrases: Vec<String>,
     site: Option<String>,
     title_terms: Vec<String>,
@@ -652,6 +672,10 @@ impl ParsedQuery {
             rest.replace_range(open..open + close + 2, " ");
         }
         for raw in rest.split_whitespace() {
+            if let Some(excluded) = raw.strip_prefix('-') {
+                parsed.excluded_terms.extend(terms_for_text(excluded));
+                continue;
+            }
             let lower = raw.to_lowercase();
             if let Some(site) = lower.strip_prefix("site:") {
                 let site = fold(site.trim().trim_start_matches("www.").trim_end_matches('/'));
@@ -1241,7 +1265,7 @@ fn bundled_documents() -> Vec<Document> {
             &["recherche", "moteur", "web"],
         ),
     ];
-    CATALOGUE
+    let mut documents: Vec<_> = CATALOGUE
         .iter()
         .map(|(url, title, description, tags)| Document {
             url: (*url).to_owned(),
@@ -1252,7 +1276,24 @@ fn bundled_documents() -> Vec<Document> {
             visits: 0,
             origin: Origin::Bundled,
         })
-        .collect()
+        .collect();
+    let mut domains: HashSet<String> = documents.iter().map(Document::host).collect();
+    // The distributed snapshot contains domains only. Page text is added
+    // locally when the user visits a page, with no background crawling.
+    for domain in include_str!("netapi-domains.txt").lines() {
+        if domains.insert(domain.to_owned()) {
+            documents.push(Document {
+                url: format!("https://{domain}/"),
+                title: domain.to_owned(),
+                description: String::new(),
+                body: String::new(),
+                tags: Vec::new(),
+                visits: 0,
+                origin: Origin::Bundled,
+            });
+        }
+    }
+    documents
 }
 
 #[cfg(test)]
@@ -1274,7 +1315,9 @@ mod tests {
     #[test]
     fn the_bundled_catalogue_is_usable() {
         let index = Index::bundled();
-        assert!(index.len() >= 40, "only {} documents", index.len());
+        let unique: HashSet<_> = index.documents().iter().map(Document::host).collect();
+        assert!(unique.len() >= 10_000, "only {} unique domains", unique.len());
+        assert!(index.search("site:kas.de", 3).iter().any(|hit| hit.host == "kas.de"));
         let mut urls: Vec<&str> = index
             .documents()
             .iter()
@@ -1389,6 +1432,17 @@ mod tests {
     }
 
     #[test]
+    fn excluded_words_filter_ranked_results() {
+        let mut index = Index::default();
+        index.insert(doc("https://a.example/", "Rust tutorial", "Get started."));
+        index.insert(doc("https://b.example/", "Rust guide", "A guide for Windows."));
+        let hits = index.search("rust -windows", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://a.example/");
+        assert!(index.search("-windows", 10).is_empty());
+    }
+
+    #[test]
     fn site_and_intitle_operators_filter() {
         let mut index = Index::default();
         index.insert(doc("https://docs.rust-lang.org/book/", "Le livre Rust", ""));
@@ -1489,6 +1543,7 @@ mod tests {
     fn forgetting_visits_keeps_the_catalogue_and_bookmarks() {
         let mut index = Index::bundled();
         index.record_visit("https://mine.example/", "Mon site");
+        index.record_page("https://kas.de/", "Personal title", "Personal text");
         index.record_bookmark("https://kept.example/");
         index.forget_visits();
         assert!(index
@@ -1500,6 +1555,9 @@ mod tests {
             .iter()
             .any(|doc| doc.url == "https://mine.example/"));
         assert!(index.len() >= Index::bundled().len());
+        let seed = index.documents().iter().find(|doc| doc.url == "https://kas.de/").unwrap();
+        assert_eq!(seed.title, "kas.de");
+        assert!(seed.body.is_empty());
         assert!(!index.search("kept", 5).is_empty());
     }
 

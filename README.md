@@ -1,4 +1,8 @@
-# Open Kitten 2.0
+# Open Kitten 1.0.0
+
+For regular Windows use, download the [Windows installer or portable ZIP](https://github.com/eldex0/Open-Kitten/releases/latest).
+Extract the entire portable ZIP before opening `OpenKitten.exe`. The app needs the Microsoft Edge WebView2
+Evergreen Runtime. Close Open Kitten before installing over an existing copy.
 
 Open Kitten is a private, Rust-native web browser for Windows. The browser you
 ship is `native/rust/kitten-shell`: a Win32 window hosting Microsoft Edge
@@ -34,7 +38,7 @@ Behaviour:
 
 - **Kitten Search is the default engine and it is local.** Queries are answered
   on this machine from a real inverted index shipped inside the executable
-  (about 65 curated sites) that grows with the pages you visit and the bookmarks
+  (over 10,000 website domains plus curated entries) that grows with the pages you visit and the bookmarks
   you save: the text of each visited page is extracted through WebView2 and
   indexed, so `kitten://search?q=…` never leaves the computer. Ranking is BM25
   over weighted fields (title, tags, host, description, page text) with accent
@@ -42,10 +46,11 @@ Behaviour:
   boost, quoted phrases, `site:` and `intitle:` filters, highlighted snippets
   and a boost for pages you already use; `kitten://index` shows the vocabulary
   size and clears visited pages. The address bar searches with the selected
-  engine; bare hosts are upgraded to HTTPS. Other engines (Brave Search, Qwant,
-  DuckDuckGo) stay selectable in settings, which also shows the active endpoint.
+  engine. Bare hosts are upgraded to HTTPS. Brave Search, Qwant, DuckDuckGo,
+  Google, Bing, Ecosia and Startpage can be selected in Settings. Kitten Search
+  also supports `-word` to exclude matching results from a local search.
 - Tracker hosts are blocked before the request leaves the browser, and HTTPS to
-  HTTP redirects are refused. Ten languages cover the built-in pages and the
+  HTTP redirects are refused. Twenty languages cover the built-in pages and the
   chrome (toolbar, menu, find bar), picked on the new tab or in settings; a
   string a catalogue does not translate falls back to English.
 - **Local accounts**: each account owns a profile folder (`accounts.json` at the
@@ -79,7 +84,7 @@ Behaviour:
 
 - No tab groups or vertical tabs.
 - Each tab keeps its own Chromium renderer, so memory grows with open tabs.
-- There is no updater and no signed release feed; build from source.
+- Releases can be signed during packaging. Updates are installed manually.
 - No extension manager UI (WebView2 extensions are disabled intentionally).
 - Kitten Safe View is a reduced reading mode, not a security boundary; see
   `SECURITY.md`.
@@ -116,16 +121,23 @@ native/rust/target/release/open-kitten.exe --ui-smoke-test
 native/rust/target/release/open-kitten.exe --private-smoke-test
 ```
 
-Packaging (runs the tests and the self-test first): `packaging/build-rust.ps1`
-writes `release/OpenKitten-2.0.0-portable.zip` and
-`release/OpenKitten-2.0.0-setup.exe`.
+Packaging runs both Rust test suites, then writes a versioned portable ZIP,
+a Rust setup EXE and SHA-256 checksums in `release/`.
+Use `-DesktopSmoke` to also run both desktop smoke tests, or `-InnoSetup`
+to build a separate Inno installer. To sign and verify the browser and
+installer, provide `-SigningThumbprint` and `-TimestampUrl` with Windows SDK
+`signtool.exe` on PATH and the publisher certificate in the current user's store.
 
-The installer is `kitten-setup`, written in Rust and depending on no external
-tool: it embeds the browser, installs into
-`%LOCALAPPDATA%\Programs\OpenKitten`, creates a Start Menu shortcut and
-registers an uninstall entry. `OpenKitten-Setup.exe --check` prints the plan
-without writing anything, and `--uninstall` removes the shortcut, the entry and
-the files. `packaging/installer.iss` remains as an optional Inno Setup path.
+Double-click the bundled Rust installer to choose a folder and whether to
+open the browser after installation. It uses Windows PowerShell and Windows
+Forms for the wizard, embeds the browser, creates a Start Menu shortcut and
+registers an uninstall entry. The default destination is
+`%LOCALAPPDATA%\Programs\OpenKitten`. For an update, the wizard reuses the
+registered installation folder and preserves browser profiles. `--silent`
+uses the same destination rules without opening the wizard.
+`OpenKitten-Setup.exe --check` prints the plan
+without writing anything. `--license` shows the licensing notice and
+`--uninstall` removes installed application files while preserving other files.
 
 ```powershell
 ./packaging/build-rust.ps1
@@ -146,7 +158,7 @@ native/rust/kitten-shell/src/
     search.rs          engine table, local Kitten Search endpoint, query codecs
     local_search.rs    inverted index, BM25 ranking, page-text ingestion
     store.rs, prefs.rs, session.rs, history.rs, profile.rs, localization.rs
-native/rust/kitten-engine/     HTML parser, CSS, layout, URL policy (no deps)
+native/rust/kitten-engine/     HTML parser, CSS, layout, URL policy, PNG output
 native/rust/security_core/     tracker host/parameter filtering
 native/src, native/include/    legacy C++/Qt shell (reference only, not built by cargo)
 kitten-search/, kitten-search-rs/  optional search index service and its Rust port
@@ -162,7 +174,10 @@ KittenCode palette: `#0b0c1a` background, `#9164ed` purple accent, `#c6b0ff`
 bright text, `#ffb567` orange and `#a4ffdc` mint, with glass cards and pill
 buttons. The Windows title bar is gone, but
 `WS_THICKFRAME` stays, so the window still resizes, snaps and casts a shadow.
-Set `OPEN_KITTEN_NATIVE_FRAME=1` to bring the system title bar back.
+Run with `--native-frame` or set `OPEN_KITTEN_NATIVE_FRAME=1` to use the Windows
+title bar and its Snap Layouts. Run with `--engine` for a static Win32 preview
+of the internal home page painted by Kitten Engine, or
+`--engine-render=engine-home.png` to export the preview from the command line.
 
 ## Privacy
 

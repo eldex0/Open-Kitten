@@ -1,7 +1,7 @@
 //! URL safety and resolution for the Kitten Safe View renderer.
 
 fn starts_with_ascii_case_insensitive(value: &str, prefix: &str) -> bool {
-    value.len() >= prefix.len() && value[..prefix.len()].eq_ignore_ascii_case(prefix)
+    value.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 fn valid_port(port: &str) -> bool {
@@ -180,6 +180,7 @@ mod tests {
 
     #[test]
     fn accepts_and_rejects_urls() {
+        assert!(!is_safe_web_url("une étiquette"));
         assert!(is_safe_web_url("https://example.org/path"));
         assert!(is_safe_web_url("HTTPS://example.org:443/path"));
         assert!(is_safe_web_url("http://[::1]:8080/"));

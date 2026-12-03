@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.24)
-project(OpenKitten VERSION 2.0.0 LANGUAGES CXX)
+project(OpenKitten VERSION 2.0.0 LANGUAGES NONE)
+
+option(OPEN_KITTEN_BUILD_LEGACY "Enable the archived C++/Qt build" OFF)
+if(NOT OPEN_KITTEN_BUILD_LEGACY)
+    message(STATUS "The current Open Kitten browser builds with Cargo (see README.md).")
+    return()
+endif()
+
+enable_language(CXX)
 
 include(CTest)
 include(GNUInstallDirs)

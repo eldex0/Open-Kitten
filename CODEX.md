@@ -15,10 +15,10 @@ désinstallation a préservé le profil et un fichier étranger à l'installatio
 
 | Question | Réponse courte | Détail |
 |---|---|---|
-| Le navigateur est-il en Rust ? | Oui, `native/rust/` (≈14 000 lignes) | le shell C++/Qt existe encore, voir reste 2 |
+| Le navigateur est-il en Rust ? | Oui, `native/rust/` | Le navigateur et l'installeur sont compilés avec Cargo. |
 | A-t-il son propre moteur ? | Oui, `kitten-engine`, utilisé pour la lecture isolée, la politique d'URL et l'aperçu Win32 | les onglets interactifs passent par WebView2 |
-| A-t-il son propre installeur ? | Oui, `kitten-setup`, sans outil externe | non signé, voir reste 5 |
-| La barre de titre Windows est-elle là ? | Non, le navigateur dessine la sienne | pas de menu d'aimantage, voir reste 4 |
+| A-t-il son propre installeur ? | Oui, `kitten-setup`, sans outil externe | non signé, voir reste 4 |
+| La barre de titre Windows est-elle là ? | Le navigateur dessine la sienne | pas de menu d'aimantage, voir reste 3 |
 | Quelle palette ? | celle de kittencode.net | `#0b0c1a`, `#9164ed`, `#c6b0ff`, `#ffb567`, `#a4ffdc` |
 
 ## Ce qui est fait
@@ -64,8 +64,7 @@ désinstallation a préservé le profil et un fichier étranger à l'installatio
 - `--check` imprime le plan sans rien écrire, `--uninstall` défait tout,
   `--dir <chemin>` change la cible.
 - `packaging/build-rust.ps1` produit `release/OpenKitten-1.0.0-portable.zip` et
-  `release/OpenKitten-1.0.0-setup.exe` ; Inno Setup n'est plus qu'une option
-  (avertissement, plus d'échec).
+  `release/OpenKitten-1.0.0-setup.exe`.
 
 ### Corrections
 
@@ -90,10 +89,9 @@ réelle (elle écrit dans le registre et AppData).
 
 ## Ce qui reste
 
-Mise à jour après le chantier 2.1.0. Les résultats chiffrés ci-dessus décrivent
-le point de départ. Le build C++/Qt est accessible par
-`-DOPEN_KITTEN_BUILD_LEGACY=ON`. La CI et le script de distribution vérifient
-aussi l'installeur et la distribution teste séparément `kitten-search-rs`.
+Les résultats chiffrés ci-dessus décrivent le point de départ. La CI et le
+script de distribution vérifient aussi l'installeur et testent séparément
+`kitten-search-rs`.
 
 ### 1. Brancher le moteur dans la fenêtre — le vrai travail
 
@@ -107,25 +105,20 @@ Chemin proposé, du plus sûr au plus risqué :
 2. Intégrer le rendu interactif à un onglet de diagnostic.
 3. Étendre page par page après validation de la parité.
 
-### 2. Le shell C++/Qt legacy
-
-Sources conservées sous `native/` pour référence. Le build CMake par défaut
-redirige vers Cargo. Le build historique reste disponible à la demande.
-
-### 3. Limites connues du moteur
+### 2. Limites connues du moteur
 
 Pas de flexbox ni de grid ; pas de décodeur d'image (boîte de remplacement) ;
 pas de shaping réel (bitmap 5×7, accents repliés), de `text-align`,
 de `position` ou de conformité html5lib. Un rayon uniforme CSS et la
 compression PNG sont pris en charge.
 
-### 4. Finitions de la barre maison
+### 3. Finitions de la barre maison
 
 Le glyphe distingue agrandissement et restauration. `--native-frame` active la
 barre système avec Snap Layouts. Le survol du bouton HTML dans la barre
 maison reste à intégrer.
 
-### 5. Installeur
+### 4. Installeur
 
 Le packaging accepte un certificat Authenticode et vérifie les signatures.
 L'installeur propose `--license` et retire uniquement ses propres fichiers.
@@ -133,7 +126,7 @@ L'assistant graphique existe et reprend le dossier déjà enregistré lors d'une
 mise à jour. La signature de la publication, la mise à jour automatique,
 l'installation par machine et le raccourci Bureau restent ouverts.
 
-### 6. Dette de documentation et d'outillage
+### 5. Dette de documentation et d'outillage
 
 `kitten-search-rs` conserve son workspace séparé. La CI et le script de
 distribution lancent ses tests. `docs/IMPROVEMENTS.md` sépare l'historique

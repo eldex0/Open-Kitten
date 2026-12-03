@@ -45,33 +45,3 @@ jobs:
             native/rust/target/release/open-kitten.exe
             native/rust/target/release/WebView2Loader.dll
             native/rust/target/release/kitten-setup.exe
-
-  legacy-qt:
-    name: Legacy C++/Qt shell (manual)
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: pnpm/action-setup@v4
-        with:
-          version: '11'
-      - uses: jurplel/install-qt-action@v4
-        with:
-          version: '6.8.3'
-          cache: true
-      - name: Check TypeScript WebUI
-        working-directory: native/webui
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm run check
-          pnpm run build
-      - name: Configure native browser
-        run: cmake -S . -B build/native -DOPEN_KITTEN_BUILD_LEGACY=ON -G "Visual Studio 17 2022" -A x64
-      - name: Build native browser
-        run: cmake --build build/native --config Release
-      - name: Test native engine
-        run: ctest --test-dir build/native --build-config Release --output-on-failure

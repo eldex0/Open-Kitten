@@ -123,8 +123,7 @@ native/rust/target/release/open-kitten.exe --private-smoke-test
 
 Packaging runs both Rust test suites, then writes a versioned portable ZIP,
 a Rust setup EXE and SHA-256 checksums in `release/`.
-Use `-DesktopSmoke` to also run both desktop smoke tests, or `-InnoSetup`
-to build a separate Inno installer. To sign and verify the browser and
+Use `-DesktopSmoke` to also run both desktop smoke tests. To sign and verify the browser and
 installer, provide `-SigningThumbprint` and `-TimestampUrl` with Windows SDK
 `signtool.exe` on PATH and the publisher certificate in the current user's store.
 
@@ -160,9 +159,8 @@ native/rust/kitten-shell/src/
     store.rs, prefs.rs, session.rs, history.rs, profile.rs, localization.rs
 native/rust/kitten-engine/     HTML parser, CSS, layout, URL policy, PNG output
 native/rust/security_core/     tracker host/parameter filtering
-native/src, native/include/    legacy C++/Qt shell (reference only, not built by cargo)
 kitten-search/, kitten-search-rs/  optional search index service and its Rust port
-packaging/                     build-rust.ps1 (Rust), build.ps1 (legacy C++/Qt)
+packaging/                     Windows installer and portable ZIP build script
 ```
 
 ## Window

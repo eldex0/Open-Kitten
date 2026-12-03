@@ -1,4 +1,4 @@
-//! Port of `native/tests/engine_tests.cpp` to Rust.
+//! Integration tests for the engine's parser, style, layout and URL policy.
 
 use kitten_engine::{
     compute_style, is_safe_web_url, layout_document, parse_css, parse_html, resolve_url,
@@ -6,7 +6,7 @@ use kitten_engine::{
 };
 
 #[test]
-fn engine_behaves_like_the_cpp_reference() {
+fn engine_parses_styles_and_lays_out_documents() {
     let document = parse_html(
         "<title>Kitten test</title><style>.note{color:#123456}</style>\
          <h1>Hello</h1><p class='note featured'>small <a href='/next'>link</a></p>",

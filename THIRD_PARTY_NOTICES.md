@@ -11,9 +11,6 @@ contain or use third-party components under their own terms.
   - `ureq` and `native-tls` (MIT OR Apache-2.0)
   - `serde` and `serde_json` (MIT OR Apache-2.0)
   - `url`, `idna`, `icu_*` (MIT OR Apache-2.0)
-- Qt 6: used only by the legacy C++/Qt shell, under the applicable Qt
-  open-source licensing terms.
-- TypeScript and Node.js build tooling: used only by the legacy WebUI build.
 - Kitten Search domain catalogue: [NetAPI Top 1 Million Websites](https://netapi.com/top-1-mln-websites/),
   © NetAPI / CodeRockers LTD, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
   Retrieved 2026-12-02 and reduced to the first 10,250 unique valid domains in

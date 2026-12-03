@@ -1,11 +1,7 @@
 //! Build support for the Open Kitten Rust shell.
 //!
-//! 1. Points the linker at the vendored WebView2 SDK import library so the
-//!    `windows-webview` crate (which links `webview2loader.dll` as a raw dylib)
-//!    can resolve `WebView2Loader.dll.lib` without a machine-wide SDK install.
-//! 2. Copies `WebView2Loader.dll` next to the built binary so `cargo build`
-//!    produces a runnable `open-kitten.exe` (the loader shim must sit beside the
-//!    executable; the Evergreen runtime itself is resolved separately).
+//! Embeds the application icon and copies the WebView2 loader next to the
+//! executable. The loader resolves the installed Evergreen runtime at launch.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -27,13 +23,8 @@ fn main() {
     )
     .manifest_required()
     .expect("cannot embed the Open Kitten application icon");
-    let webview2_lib_dir = manifest_dir.join("../../../third_party/webview2/build/native/x64");
-    println!(
-        "cargo:rustc-link-search=native={}",
-        webview2_lib_dir.display()
-    );
-
-    let loader = webview2_lib_dir.join("WebView2Loader.dll");
+    let loader =
+        manifest_dir.join("../../../third_party/webview2/build/native/x64/WebView2Loader.dll");
     println!("cargo:rerun-if-changed={}", loader.display());
     // Cargo 1.100 added a directory under build/. Locate the profile folder
     // without depending on the depth of the build script's output directory.

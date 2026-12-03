@@ -18,9 +18,8 @@ Open Kitten 2.0 is a Rust-native browser for Windows:
    filters work offline; `kitten://search` renders the results, `kitten://index`
    shows the vocabulary and clears visited pages, and no query leaves the machine.
 
-Release contents: `OpenKitten.exe`, `WebView2Loader.dll`, and (for the legacy
-Qt build only) the Qt runtime. User profiles, caches and sessions are never
-packaged — they are created on first launch under
+The portable ZIP contains `OpenKitten.exe` and `WebView2Loader.dll`. User
+profiles, caches and sessions are created on first launch under
 `%LOCALAPPDATA%\Open Kitten\Default`. Quand ce dossier n'est pas inscriptible,
 le shell se replie sur `%APPDATA%`, puis sur `Open Kitten Data` à côté de
 l'exécutable, et indique le dossier retenu sur stderr : WebView2 refuse de

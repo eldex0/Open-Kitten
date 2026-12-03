@@ -10,8 +10,6 @@ target/
 native/rust/**/target/
 
 # TypeScript dependencies and generated output
-native/webui/node_modules/
-native/webui/dist/
 kitten-search/node_modules/
 kitten-search/.next/
 kitten-search/dist/

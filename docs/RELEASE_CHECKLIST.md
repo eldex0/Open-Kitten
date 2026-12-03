@@ -1,6 +1,6 @@
-# Open Kitten 2.0 release checklist
+# Open Kitten release checklist
 
-## Rust browser (primary)
+## Rust browser
 
 - `cargo test --manifest-path native/rust/Cargo.toml --workspace --locked` passes.
 - `cargo build --release --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten --locked` succeeds.
@@ -30,11 +30,6 @@
   scripts do not run.
 - Typing a bare letter in a page must never trigger a shortcut (only Ctrl
   combinations and function keys are bound).
-
-## Legacy C++/Qt shell (reference only)
-
-- Only required if `packaging/build.ps1` is used: CMake + Qt 6 + MSVC and
-  `ctest` must pass, and the packaged `OpenKitten.exe --self-test` must succeed.
 
 ## Release hygiene
 

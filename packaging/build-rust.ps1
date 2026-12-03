@@ -1,6 +1,5 @@
 param(
     [switch]$DesktopSmoke,
-    [switch]$InnoSetup,
     [string]$SigningThumbprint,
     [string]$TimestampUrl
 )
@@ -118,7 +117,7 @@ if ($DesktopSmoke) {
     }
 }
 
-# 5. SHA-256 manifest for the staged files.
+# 4. SHA-256 manifest for the staged files.
 $manifest = Join-Path $output 'SHA256SUMS.txt'
 $portableFiles = @($browser, (Join-Path $output 'WebView2Loader.dll'),
     (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD_PARTY_NOTICES.md'))
@@ -137,31 +136,15 @@ $portable = Join-Path $releaseDirectory "OpenKitten-$version-portable.zip"
 Compress-Archive -LiteralPath ($portableFiles + $manifest) -DestinationPath $portable `
     -CompressionLevel Optimal -Force
 
-# 5b. Rust installer: a single executable with the payload embedded.
+# 6. Rust installer: a single executable with the payload embedded.
 $setup = Join-Path $releaseDirectory "OpenKitten-$version-setup.exe"
 Copy-Item -LiteralPath (Join-Path $releaseBin 'kitten-setup.exe') `
     -Destination $setup -Force
 Sign-ReleaseFile $setup
 
-# 6. Optional Inno Setup installer.
-if ($InnoSetup) {
-    [string[]]$isccCandidates = @(
-        (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
-        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
-        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
-    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
-    if (-not $isccCandidates) {
-        throw 'Inno Setup 6 was requested but could not be found.'
-    }
-    Invoke-Checked $isccCandidates[0] @('/DRustPayload', "/DPackageVersion=$version",
-        "/FOpenKitten-$version-inno-setup", 'packaging\installer.iss')
-    Sign-ReleaseFile (Join-Path $releaseDirectory "OpenKitten-$version-inno-setup.exe")
-}
-
 # 7. Release manifest.
 $releaseManifest = Join-Path $releaseDirectory 'SHA256SUMS.txt'
-$releaseLines = Get-ChildItem -LiteralPath $releaseDirectory -File |
-    Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
+$releaseLines = Get-Item -LiteralPath @($portable, $setup) |
     Sort-Object Name |
     ForEach-Object {
         $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()

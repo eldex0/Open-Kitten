@@ -1,0 +1,51 @@
+# User profiles, cookies, cache and local settings
+data/
+local-backups/
+
+# Native build and release products
+build/
+dist/
+release/
+target/
+native/rust/**/target/
+
+# TypeScript dependencies and generated output
+kitten-search/node_modules/
+kitten-search/.next/
+kitten-search/dist/
+third_party/*.nupkg
+
+# Headless self-test scratch directories
+open-kitten-self-test-*/
+
+# External search-site starter: its own git repository, not part of the browser
+# build. Keep it out of this history; the Rust connector port lives in
+# kitten-search-rs/.
+kitten-search/
+
+# Local UI review screenshots and ad-hoc capture tooling output
+ui-review/
+
+# Local logs and editor state
+*.log
+.vscode/
+.idea/
+
+# Visual Studio and local CMake state
+.vs/
+CMakeUserPresets.json
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+
+# Operating system and temporary files
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.tmp
+*.bak
+*.swp
+*.obj
+*.pdb
+*.ilk

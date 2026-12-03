@@ -1,0 +1,47 @@
+name: Rust browser quality gate
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  rust:
+    name: Rust shell
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Test the search connector port
+        run: cargo test --manifest-path kitten-search-rs/Cargo.toml
+      - name: Lint the Rust workspace
+        # Warnings are reported but not blocking yet: the baseline still has a
+        # few dozen style lints to clear before `-D warnings` can be enabled.
+        run: cargo clippy --manifest-path native/rust/Cargo.toml --workspace --all-targets
+      - name: Test the Rust workspace
+        run: cargo test --manifest-path native/rust/Cargo.toml --workspace --locked
+      - name: Build the release browser
+        run: cargo build --release --locked --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten
+      - name: Headless self-test (policy, shields, store, WebView2 presence)
+        run: |
+          $stdout = Join-Path $env:RUNNER_TEMP 'open-kitten-self-test.txt'
+          $process = Start-Process native/rust/target/release/open-kitten.exe --self-test -Wait -PassThru -RedirectStandardOutput $stdout
+          Get-Content -LiteralPath $stdout
+          exit $process.ExitCode
+      - name: Build and verify the installer
+        run: |
+          cargo build --release --locked --manifest-path native/rust/Cargo.toml -p kitten-setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stdout = Join-Path $env:RUNNER_TEMP 'open-kitten-setup-check.txt'
+          $process = Start-Process native/rust/target/release/kitten-setup.exe --check -Wait -PassThru -RedirectStandardOutput $stdout
+          Get-Content -LiteralPath $stdout
+          exit $process.ExitCode
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenKitten-Windows
+          path: |
+            native/rust/target/release/open-kitten.exe
+            native/rust/target/release/WebView2Loader.dll
+            native/rust/target/release/kitten-setup.exe

@@ -1,0 +1,28 @@
+[package]
+name = "kitten-shell"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Pure-Rust browser shell for Open Kitten"
+build = "build.rs"
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "open-kitten"
+path = "src/main.rs"
+
+[build-dependencies]
+embed-resource = "3"
+
+[dependencies]
+kitten-engine = { path = "../kitten-engine" }
+kitten-security-core = { path = "../security_core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.10", default-features = false, features = ["native-tls", "gzip"] }
+url = "2.5.9"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_UI_Controls_Dialogs", "Win32_UI_Controls", "Win32_System_Com", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_Security_Cryptography"] }
+windows-webview = "0.100"
+windows-window = "0.100"

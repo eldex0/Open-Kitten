@@ -1,0 +1,12 @@
+[package]
+name = "kitten-engine"
+version = "2.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Kitten Engine 2.0 safe-view renderer: HTML parser, CSS, layout and URL policy in pure Rust"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+miniz_oxide = "0.9"

@@ -1,0 +1,3 @@
+[workspace]
+members = ["kitten-engine", "kitten-setup", "kitten-shell", "security_core"]
+resolver = "2"

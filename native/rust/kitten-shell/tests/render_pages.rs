@@ -109,6 +109,7 @@ fn the_settings_page_renders_with_the_kitten_engine() {
         true,
         true,
         false,
+        true,
         "Default",
         1.0,
         "%LOCALAPPDATA%\\Open Kitten\\Default",

@@ -78,6 +78,10 @@ struct Tab {
     title: String,
     pinned: bool,
     blocked: u32,
+    /// Tab-group colour id (empty when ungrouped).
+    group: String,
+    /// Renderer freed to save memory; the page reloads when selected again.
+    sleeping: bool,
 }
 
 /// One per-tab renderer: child window, controller, view and event registrations.
@@ -97,6 +101,7 @@ struct ClosedTab {
     url: String,
     title: String,
     pinned: bool,
+    group: String,
     position: usize,
 }
 
@@ -106,6 +111,8 @@ const MAX_CLOSED_TABS: usize = 25;
 /// A hard cap on open tabs: a page calling `window.open` in a loop must not
 /// exhaust the renderer processes.
 const MAX_TABS: usize = 50;
+/// Renderers kept alive at once; older inactive unpinned tabs go to sleep.
+const MAX_LIVE_VIEWS: usize = 8;
 
 /// Longest page title kept in the tab strip.
 const MAX_TAB_TITLE: usize = 200;
@@ -150,6 +157,10 @@ struct App {
     https_only: Rc<Cell<bool>>,
     /// Hosts the user allowed over plain HTTP for this session.
     http_exempt: Rc<RefCell<BTreeSet<String>>>,
+    /// Vertical tabs: the chrome view becomes a left sidebar.
+    vertical_tabs: Rc<Cell<bool>>,
+    /// Tab groups collapsed to their chip (session only).
+    collapsed_groups: Rc<RefCell<BTreeSet<String>>>,
     safe_view: Rc<Cell<bool>>,
     restore_session: Rc<Cell<bool>>,
     bookmarks_bar: Rc<Cell<bool>>,
@@ -850,6 +861,8 @@ impl App {
                     url: tab.url.clone(),
                     pinned: tab.pinned,
                     active: tab.id == active_id,
+                    group: tab.group.clone(),
+                    sleeping: tab.sleeping,
                 })
                 .collect()
         };
@@ -860,6 +873,7 @@ impl App {
             .find(|tab| tab.id == active_id)
             .map(|tab| tab.blocked)
             .unwrap_or(0);
+        let collapsed: Vec<String> = self.collapsed_groups.borrow().iter().cloned().collect();
         chrome::state_json(&chrome::ChromeState {
             tabs: &views,
             url: &url,
@@ -883,6 +897,7 @@ impl App {
             downloads: self.downloads.borrow().len(),
             suggestions: &suggestions,
             zoom: self.zoom.get(),
+            collapsed_groups: &collapsed,
         })
     }
 
@@ -935,10 +950,8 @@ impl App {
             return false;
         };
         let class = self.class.borrow().clone();
-        let (width, height) = self.measured_size();
-        let chrome_height = self.chrome_height();
-        let content_height = (height - chrome_height).max(0);
-        let hwnd = create_child(parent, &class, 0, chrome_height, width, content_height);
+        let (x, y, width, content_height) = self.content_bounds();
+        let hwnd = create_child(parent, &class, x, y, width, content_height);
         if hwnd.is_null() {
             eprintln!(
                 "[view] tab {tab_id}: CreateWindowExW failed: {}",
@@ -1030,21 +1043,32 @@ impl App {
     }
 
     /// Shows the active tab's renderer, hides the others and sizes everything.
+    /// Geometry of the content area: below the top chrome, or right of the
+    /// vertical tab sidebar.
+    fn content_bounds(&self) -> (i32, i32, i32, i32) {
+        let (width, height) = self.measured_size();
+        if self.vertical_tabs.get() {
+            let sidebar = chrome::SIDEBAR_WIDTH.min(width);
+            (sidebar, 0, (width - sidebar).max(0), height)
+        } else {
+            let top = self.chrome_height();
+            (0, top, width, (height - top).max(0))
+        }
+    }
+
     fn activate(&self) {
         let tab_id = self.active_tab_id();
         if !self.ensure_view(tab_id) {
             return;
         }
-        let (width, height) = self.measured_size();
-        let chrome_height = self.chrome_height();
-        let content_height = (height - chrome_height).max(0);
+        let (x, y, width, content_height) = self.content_bounds();
         let mut active_view = None;
         {
             let views = self.views.borrow();
             for view in views.iter() {
                 let _ = view.controller.set_bounds(0, 0, width, content_height);
                 unsafe {
-                    let _ = MoveWindow(view.hwnd, 0, chrome_height, width, content_height, 1);
+                    let _ = MoveWindow(view.hwnd, x, y, width, content_height, 1);
                     let _ = ShowWindow(
                         view.hwnd,
                         if view.tab_id == tab_id {
@@ -1060,28 +1084,82 @@ impl App {
             }
         }
         *self.content_view.borrow_mut() = active_view;
+        if let Some(tab) = self.tabs.borrow_mut().iter_mut().find(|tab| tab.id == tab_id) {
+            tab.sleeping = false;
+        }
         self.load_tab(tab_id);
         self.apply_autosave();
+        self.discard_extra_views(tab_id);
         self.push();
+    }
+
+    /// Puts an inactive tab to sleep: its renderer is destroyed and the page
+    /// reloads from the tab URL when the tab is selected again.
+    fn discard_tab(&self, tab_id: usize) {
+        if tab_id == self.active_tab_id() || self.view_index(tab_id).is_none() {
+            return;
+        }
+        self.destroy_view(tab_id);
+        if let Some(tab) = self.tabs.borrow_mut().iter_mut().find(|tab| tab.id == tab_id) {
+            tab.sleeping = true;
+            tab.blocked = 0;
+        }
+        stage(&format!("tab {tab_id} asleep"));
+        self.push();
+    }
+
+    /// Keeps at most [`MAX_LIVE_VIEWS`] renderers alive: the oldest inactive,
+    /// unpinned ones go to sleep so memory follows the tabs in use, not the
+    /// tabs ever opened.
+    fn discard_extra_views(&self, active_id: usize) {
+        let mut candidates: Vec<usize> = self
+            .views
+            .borrow()
+            .iter()
+            .map(|view| view.tab_id)
+            .filter(|id| *id != active_id)
+            .collect();
+        while self.views.borrow().len() > MAX_LIVE_VIEWS {
+            let Some(position) = candidates
+                .iter()
+                .position(|id| self.tab(*id).is_some_and(|tab| !tab.pinned))
+            else {
+                break;
+            };
+            let id = candidates.remove(position);
+            self.discard_tab(id);
+        }
     }
 
     fn layout(&self) {
         let (width, height) = self.measured_size();
-        let chrome_height = self.chrome_height();
-        let content_height = (height - chrome_height).max(0);
-        if let Some(hwnd) = self.chrome_hwnd.get() {
-            unsafe {
-                let _ = MoveWindow(hwnd, 0, 0, width, chrome_height, 1);
+        if self.vertical_tabs.get() {
+            let sidebar = chrome::SIDEBAR_WIDTH.min(width);
+            if let Some(hwnd) = self.chrome_hwnd.get() {
+                unsafe {
+                    let _ = MoveWindow(hwnd, 0, 0, sidebar, height, 1);
+                }
+            }
+            if let Some(controller) = self.chrome_controller.borrow().as_ref() {
+                let _ = controller.set_bounds(0, 0, sidebar, height);
+            }
+        } else {
+            let chrome_height = self.chrome_height();
+            if let Some(hwnd) = self.chrome_hwnd.get() {
+                unsafe {
+                    let _ = MoveWindow(hwnd, 0, 0, width, chrome_height, 1);
+                }
+            }
+            if let Some(controller) = self.chrome_controller.borrow().as_ref() {
+                let _ = controller.set_bounds(0, 0, width, chrome_height);
             }
         }
-        if let Some(controller) = self.chrome_controller.borrow().as_ref() {
-            let _ = controller.set_bounds(0, 0, width, chrome_height);
-        }
+        let (x, y, content_width, content_height) = self.content_bounds();
         for view in self.views.borrow().iter() {
             unsafe {
-                let _ = MoveWindow(view.hwnd, 0, chrome_height, width, content_height, 1);
+                let _ = MoveWindow(view.hwnd, x, y, content_width, content_height, 1);
             }
-            let _ = view.controller.set_bounds(0, 0, width, content_height);
+            let _ = view.controller.set_bounds(0, 0, content_width, content_height);
         }
         self.layout_browser_menu();
     }
@@ -1119,6 +1197,7 @@ impl App {
             self.https_only.get(),
             self.restore_session.get(),
             self.bookmarks_bar.get(),
+            self.vertical_tabs.get(),
             self.autosave.get(),
             &account,
             self.zoom.get(),
@@ -1273,10 +1352,11 @@ impl App {
     fn refresh_chrome(&self) {
         if let Some(view) = self.chrome_view.borrow().as_ref() {
             self.chrome_document_pending.set(true);
-            let _ = view.navigate_to_string(&chrome::html(
+            let _ = view.navigate_to_string(&chrome::html_for(
                 self.private,
                 search_engine_name(&self.engine.borrow()),
                 self.language.get(),
+                self.vertical_tabs.get(),
             ));
         }
         self.push();
@@ -1702,6 +1782,8 @@ impl App {
                 self.save_shields();
                 self.https_only.set(defaults.https_only);
                 self.http_exempt.borrow_mut().clear();
+                self.vertical_tabs.set(defaults.vertical_tabs);
+                self.collapsed_groups.borrow_mut().clear();
                 self.restore_session.set(defaults.restore_session);
                 self.bookmarks_bar.set(defaults.show_bookmarks_bar);
                 self.autosave.set(defaults.password_autosave);
@@ -1832,6 +1914,11 @@ impl App {
                 "safeview" => self.safe_view.set(!self.safe_view.get()),
                 "strict" => self.protection.set(!self.protection.get()),
                 "https" => self.https_only.set(!self.https_only.get()),
+                "vertical" => {
+                    self.vertical_tabs.set(!self.vertical_tabs.get());
+                    self.layout();
+                    self.refresh_chrome();
+                }
                 "restore" => self.restore_session.set(!self.restore_session.get()),
                 "bookmarks" => {
                     self.bookmarks_bar.set(!self.bookmarks_bar.get());
@@ -1925,6 +2012,8 @@ impl App {
             title: String::new(),
             pinned: false,
             blocked: 0,
+            group: String::new(),
+            sleeping: false,
         });
         let index = self.tabs.borrow().len() - 1;
         self.active.set(index);
@@ -1943,6 +2032,7 @@ impl App {
             url: tab.url.clone(),
             title: tab.title.clone(),
             pinned: tab.pinned,
+            group: tab.group.clone(),
             position,
         });
     }
@@ -1966,6 +2056,8 @@ impl App {
                 title: tab.title,
                 pinned: tab.pinned,
                 blocked: 0,
+                group: tab.group,
+                sleeping: false,
             },
         );
         self.active.set(position);
@@ -1992,6 +2084,8 @@ impl App {
                 title: tab.title,
                 pinned: tab.pinned,
                 blocked: 0,
+                group: String::new(),
+                sleeping: false,
             },
         );
         self.active.set(index + 1);
@@ -2088,6 +2182,8 @@ impl App {
                 title: String::new(),
                 pinned: false,
                 blocked: 0,
+                group: String::new(),
+                sleeping: false,
             };
             self.active.set(0);
             *self.url.borrow_mut() = "kitten://home".to_owned();
@@ -2311,7 +2407,7 @@ impl App {
             .map(|tab| SessionTab {
                 url: tab.url.clone(),
                 pinned: tab.pinned,
-                group: String::new(),
+                group: tab.group.clone(),
             })
             .collect()
     }
@@ -2363,6 +2459,7 @@ impl App {
         prefs.https_only = self.https_only.get();
         prefs.restore_session = self.restore_session.get();
         prefs.show_bookmarks_bar = self.bookmarks_bar.get();
+        prefs.vertical_tabs = self.vertical_tabs.get();
         prefs.password_autosave = self.autosave.get();
         prefs.default_zoom = self.zoom.get();
         if let Err(error) = self.store.save_prefs(&prefs) {
@@ -2569,7 +2666,7 @@ impl App {
         }
         let language = self.language.get();
         let text = |french: &str, english: &str| ui_text(language, french, english);
-        let entries: [(String, usize); 5] = [
+        let mut entries: Vec<(String, usize)> = vec![
             (
                 if tab.pinned {
                     text("Détacher l’onglet", "Unpin tab")
@@ -2580,9 +2677,19 @@ impl App {
             ),
             (text("Dupliquer l’onglet", "Duplicate tab"), 2),
             (text("Fermer les autres onglets", "Close other tabs"), 3),
-            (String::new(), 0),
-            (text("Fermer l’onglet", "Close tab"), 4),
         ];
+        if index != self.active_index() && self.view_index(tab.id).is_some() && !tab.sleeping {
+            entries.push((text("Mettre l’onglet en veille", "Put tab to sleep"), 5));
+        }
+        entries.push((String::new(), 0));
+        for (position, color) in chrome::GROUP_COLORS.iter().enumerate() {
+            entries.push((chrome::group_label(language, color), 10 + position));
+        }
+        if !tab.group.is_empty() {
+            entries.push((text("Retirer du groupe", "Remove from group"), 20));
+        }
+        entries.push((String::new(), 0));
+        entries.push((text("Fermer l’onglet", "Close tab"), 4));
         for (label, id) in &entries {
             let label: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
             let (flags, command) = if *id == 0 {
@@ -2619,8 +2726,23 @@ impl App {
             2 => self.duplicate_tab(index),
             3 => self.close_other_tabs(index),
             4 => self.close_tab(index),
+            5 => self.discard_tab(tab.id),
+            10..=14 => {
+                let color = chrome::GROUP_COLORS[(selected - 10) as usize];
+                self.set_tab_group(index, color);
+            }
+            20 => self.set_tab_group(index, ""),
             _ => {}
         }
+    }
+
+    /// Assigns a tab to a colour group (an empty string removes it).
+    fn set_tab_group(&self, index: usize, group: &str) {
+        if let Some(tab) = self.tabs.borrow_mut().get_mut(index) {
+            tab.group = group.to_owned();
+        }
+        self.persist_session();
+        self.push();
     }
 
     fn layout_browser_menu(&self) {
@@ -2833,6 +2955,16 @@ impl App {
             "duplicatetab" => self.duplicate_tab(index),
             "closeothers" => self.close_other_tabs(index),
             "tabmenu" => self.open_tab_menu(index),
+            "togglegroup" => {
+                let group = value.get("group").and_then(|v| v.as_str()).unwrap_or("");
+                if !group.is_empty() {
+                    let mut collapsed = self.collapsed_groups.borrow_mut();
+                    if !collapsed.remove(group) {
+                        collapsed.insert(group.to_owned());
+                    }
+                }
+                self.push();
+            }
             "movetab" => {
                 let from = value.get("from").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                 let to = value.get("to").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -3451,7 +3583,7 @@ fn install_tab_handlers(
 
 fn restore_tabs(store: &Store, prefs: &kitten_shell::Preferences, private: bool) -> Vec<Tab> {
     let mut next_id = 0usize;
-    let mut make = |url: String, pinned: bool| {
+    let mut make = |url: String, pinned: bool, group: String| {
         next_id += 1;
         Tab {
             id: next_id,
@@ -3459,20 +3591,22 @@ fn restore_tabs(store: &Store, prefs: &kitten_shell::Preferences, private: bool)
             title: String::new(),
             pinned,
             blocked: 0,
+            group,
+            sleeping: false,
         }
     };
     if private || !prefs.restore_session {
-        return vec![make("kitten://home".to_owned(), false)];
+        return vec![make("kitten://home".to_owned(), false, String::new())];
     }
     let restored: Vec<Tab> = store
         .load_session()
         .restored_tabs()
         .into_iter()
         .filter(|tab| !tab.url.trim().is_empty())
-        .map(|tab| make(tab.url, tab.pinned))
+        .map(|tab| make(tab.url, tab.pinned, tab.group))
         .collect();
     if restored.is_empty() {
-        vec![make("kitten://home".to_owned(), false)]
+        vec![make("kitten://home".to_owned(), false, String::new())]
     } else {
         restored
     }
@@ -3853,10 +3987,11 @@ fn main() -> windows_webview::Result<()> {
             complete_smoke_navigation(&result, SMOKE_CHROME, "toolbar", args.is_success());
         })?);
     }
-    chrome_view.navigate_to_string(&chrome::html(
+    chrome_view.navigate_to_string(&chrome::html_for(
         private,
         search_engine_name(&normalized_search_engine(&prefs.search_engine)),
         language_from_code(&prefs.language),
+        prefs.vertical_tabs,
     ))?;
     unsafe {
         let _ = ShowWindow(chrome_hwnd, SW_SHOW);
@@ -3887,6 +4022,8 @@ fn main() -> windows_webview::Result<()> {
         protection: Rc::new(Cell::new(prefs.strict_tracking)),
         https_only: Rc::new(Cell::new(prefs.https_only)),
         http_exempt: Rc::new(RefCell::new(BTreeSet::new())),
+        vertical_tabs: Rc::new(Cell::new(prefs.vertical_tabs)),
+        collapsed_groups: Rc::new(RefCell::new(BTreeSet::new())),
         site_shields: Rc::new(RefCell::new(if private {
             ShieldSettings::default()
         } else {

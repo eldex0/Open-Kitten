@@ -25,6 +25,11 @@ out everything that phones home.
   exceptions, `$third-party`, `$domain=` and resource-type options), element
   hiding with `##selector` and `#@#` exceptions, shields switched off per site
   with the remembered state, and scripts blocked per site from the menu
+- Brave-style tab groups: five colour groups from the tab context menu, group
+  chips in the strip that collapse or expand the group, persisted in the
+  session; vertical tabs (left sidebar) as a setting; tab sleep that frees the
+  renderer of inactive unpinned tabs (at most eight stay alive) and reloads
+  them on selection
 - HTTPS-Only by default: plain HTTP loads are upgraded to HTTPS; a failed
   secure load shows a warning page with a per-session HTTP fallback, and
   HTTPS-to-HTTP redirects are refused
@@ -58,8 +63,8 @@ out everything that phones home.
 
 ## Not implemented yet (don't claim it)
 
-- Tab groups, vertical tabs, tab discard (freeing the renderer of a
-  background tab to save memory).
+- Custom tab-group names, rename and group colours beyond the five presets;
+  collapse state is session-only and group shortcuts do not exist yet.
 - Downloads resume/pause UI.
 - Downloading or auto-updating filter lists: the bundled list is curated and
   fixed, and procedural (`#?#`) or regex rules are ignored.

@@ -22,6 +22,8 @@ pub struct Preferences {
     pub restore_session: bool,
     /// Show the bookmarks bar under the toolbar.
     pub show_bookmarks_bar: bool,
+    /// Vertical tabs: the chrome becomes a left sidebar.
+    pub vertical_tabs: bool,
     /// Zoom applied to every new tab (1.0 is actual size).
     pub default_zoom: f64,
 }
@@ -48,6 +50,7 @@ impl Default for Preferences {
             https_only: true,
             restore_session: true,
             show_bookmarks_bar: true,
+            vertical_tabs: false,
             default_zoom: 1.0,
         }
     }
@@ -66,6 +69,7 @@ mod tests {
         assert!(preferences.https_only, "HTTPS-Only is on by default");
         assert!(preferences.restore_session);
         assert!(preferences.show_bookmarks_bar);
+        assert!(!preferences.vertical_tabs, "tabs stay on top by default");
         assert!(preferences.password_autosave);
         assert!(!preferences.prefer_safe_view);
         assert_eq!(preferences.default_zoom, 1.0);

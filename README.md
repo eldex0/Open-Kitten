@@ -88,13 +88,25 @@ Behaviour:
 - Tabs can be dragged to reorder them; the address bar completes from bookmarks
   and history; the new tab page lists recent pages; `kitten://tabs` searches
   open tabs.
+- **Brave-style tab groups**: the tab context menu assigns a tab to one of
+  five colour groups (blue, orange, mint, purple, pink). Grouped tabs show a
+  colour chip; clicking it collapses or expands the group. Groups survive a
+  restart through the session file.
+- **Vertical tabs**: the Settings toggle `Vertical tabs (sidebar)` turns the
+  chrome into a left sidebar that holds the tab list and the toolbar.
+- **Tab sleep**: at most eight renderers stay alive. Older inactive unpinned
+  tabs go to sleep (their renderer is freed and the page reloads when selected
+  again); the tab context menu can put a tab to sleep by hand. Sleeping tabs
+  lose scroll position and form state.
 - Profile files are written through a temporary file and a `.bak` copy is kept,
   so a crash mid-write costs one update instead of the whole profile.
 
 ## Known limitations (read before using it as a daily driver)
 
-- No tab groups or vertical tabs.
-- Each tab keeps its own Chromium renderer, so memory grows with open tabs.
+- Tab groups use the five fixed colour names; there is no custom group name,
+  rename or persisted collapse state.
+- Each awake tab keeps its own Chromium renderer (up to eight); sleeping tabs
+  reload from their URL.
 - Releases can be signed during packaging. Updates are installed manually.
 - No extension manager UI (WebView2 extensions are disabled intentionally).
 - The shield filter list is bundled and curated; it does not download or

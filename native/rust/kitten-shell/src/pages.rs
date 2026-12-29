@@ -533,6 +533,7 @@ pub fn settings_page(
     https_only: bool,
     restore_session: bool,
     show_bookmarks_bar: bool,
+    vertical_tabs: bool,
     password_autosave: bool,
     account: &str,
     default_zoom: f64,
@@ -578,7 +579,7 @@ pub fn settings_page(
         )
     };
     let toggles = format!(
-        "{}<br>{}<br>{}<br>{}<br>{}<br>{}",
+        "{}<br>{}<br>{}<br>{}<br>{}<br>{}<br>{}",
         toggle(
             "safeview",
             "Mode lecture isolée (Safe View) par défaut",
@@ -608,6 +609,12 @@ pub fn settings_page(
             "Afficher la barre de favoris",
             "Show the bookmarks bar",
             show_bookmarks_bar
+        ),
+        toggle(
+            "vertical",
+            "Onglets verticaux (barre latérale)",
+            "Vertical tabs (sidebar)",
+            vertical_tabs
         ),
         toggle(
             "autosave",
@@ -1521,6 +1528,7 @@ mod tests {
             true,
             true,
             true,
+            false,
             "Principal",
             1.0,
             "C:\\Users\\me\\AppData\\Local\\Open Kitten\\Default",
@@ -1661,6 +1669,7 @@ mod tests {
             true,
             true,
             true,
+            false,
             "Principal",
             1.0,
             "C:\\Users\\me\\AppData\\Local\\Open Kitten\\Default",
@@ -1674,6 +1683,7 @@ mod tests {
             "kitten://toggle/safeview",
             "kitten://toggle/strict",
             "kitten://toggle/https",
+            "kitten://toggle/vertical",
             "kitten://toggle/restore",
             "kitten://toggle/bookmarks",
             "kitten://toggle/autosave",

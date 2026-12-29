@@ -14,6 +14,23 @@ pub const TABS_HEIGHT: i32 = 38;
 pub const TOOLBAR_HEIGHT: i32 = 44;
 /// Height of the bookmarks bar when it is shown.
 pub const BOOKMARKS_HEIGHT: i32 = 30;
+/// Width of the vertical tab sidebar.
+pub const SIDEBAR_WIDTH: i32 = 232;
+
+/// Colour ids offered for tab groups, in menu order.
+pub const GROUP_COLORS: [&str; 5] = ["blue", "orange", "green", "purple", "pink"];
+
+/// Localized label of a tab-group colour.
+pub fn group_label(language: UiLanguage, color: &str) -> String {
+    match color {
+        "blue" => ui_text(language, "Groupe bleu", "Blue group"),
+        "orange" => ui_text(language, "Groupe orange", "Orange group"),
+        "green" => ui_text(language, "Groupe menthe", "Mint group"),
+        "purple" => ui_text(language, "Groupe violet", "Purple group"),
+        "pink" => ui_text(language, "Groupe rose", "Pink group"),
+        other => other.to_owned(),
+    }
+}
 
 /// Total chrome height for the current bookmarks-bar visibility.
 pub fn height(show_bookmarks: bool) -> i32 {
@@ -91,6 +108,10 @@ pub struct TabView {
     pub url: String,
     pub pinned: bool,
     pub active: bool,
+    /// Group colour id, empty when the tab is ungrouped.
+    pub group: String,
+    /// The renderer was freed to save memory; the tab reloads when selected.
+    pub sleeping: bool,
 }
 
 /// Everything the chrome needs to draw itself.
@@ -111,6 +132,8 @@ pub struct ChromeState<'a> {
     pub suggestions: &'a [String],
     /// Page zoom factor; 1.0 hides the chip.
     pub zoom: f64,
+    /// Tab groups that are collapsed to their chip.
+    pub collapsed_groups: &'a [String],
 }
 
 /// Serializes the chrome state (the single message type the chrome receives).
@@ -124,6 +147,8 @@ pub fn state_json(state: &ChromeState<'_>) -> String {
                 "url": tab.url,
                 "pinned": tab.pinned,
                 "active": tab.active,
+                "group": tab.group,
+                "sleeping": tab.sleeping,
             })
         })
         .collect();
@@ -142,6 +167,7 @@ pub fn state_json(state: &ChromeState<'_>) -> String {
         "downloads": state.downloads,
         "suggestions": state.suggestions,
         "zoom": state.zoom,
+        "collapsed": state.collapsed_groups,
     })
     .to_string()
 }
@@ -179,6 +205,12 @@ const CHROME_LABELS: [(&str, &str, &str); 18] = [
 /// The chrome document, localized in `language`. `%ENGINE%` is replaced with
 /// the active engine name and `%STRINGS%` with the strings the script uses.
 pub fn html(private: bool, engine_name: &str, language: UiLanguage) -> String {
+    html_for(private, engine_name, language, false)
+}
+
+/// The chrome document; `vertical` turns it into a left sidebar holding the
+/// vertical tab list and the toolbar.
+pub fn html_for(private: bool, engine_name: &str, language: UiLanguage, vertical: bool) -> String {
     const TEMPLATE: &str = r##"<!doctype html><html lang="%LANG_CODE%"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>chrome</title>
 <style>
@@ -213,6 +245,12 @@ opacity:0;transition:opacity .12s}
 .tab .x:hover{background:rgba(255,255,255,.16)}
 .tab.pinned{min-width:38px;max-width:38px;justify-content:center;padding:0}
 .tab.pinned .t,.tab.pinned .x{display:none}
+.gchip{display:flex;align-items:center;height:22px;padding:0 9px;border-radius:999px;border:0;
+font-size:10.5px;font-weight:700;cursor:pointer;flex:none;color:#0b0c1a;margin:0 3px;background:var(--gc,#c1c3d6)}
+.gchip.col{opacity:.65}
+.g-blue{--gc:#6db3ff}.g-orange{--gc:#ffb567}.g-green{--gc:#a4ffdc}.g-purple{--gc:#c6b0ff}.g-pink{--gc:#ff9ecb}
+.tab.grouped{border-left:3px solid var(--gc,#c1c3d6);padding-left:8px}
+.tab.sleeping .t,.tab.sleeping .dot{opacity:.45}
 .newtab{width:29px;height:29px;border-radius:999px;background:transparent;color:var(--muted);font-size:17px;
 cursor:pointer;border:0;flex:none;line-height:1}
 .newtab:hover{background:rgba(255,255,255,.1);color:var(--text)}
@@ -347,9 +385,23 @@ function render(s){
   document.querySelector('#wcmax use').setAttribute('href',s.maximized?'#i-restore':'#i-wcmax');
   var tabs=document.getElementById('tabs');
   tabs.innerHTML='';
+  var collapsed=s.collapsed||[];
+  var drawnGroup='';
   (s.tabs||[]).forEach(function(t,i){
+    var g=t.group||'';
+    if(g&&g!==drawnGroup&&!t.pinned){
+      drawnGroup=g;
+      var chip=document.createElement('button');
+      var isCol=collapsed.indexOf(g)>=0;
+      chip.className='gchip g-'+g+(isCol?' col':'');
+      chip.textContent=(T.groups&&T.groups[g])||g;
+      chip.title=T.groupToggle||'';
+      chip.onclick=function(ev){ev.stopPropagation();post({cmd:'togglegroup',group:g})};
+      tabs.appendChild(chip);
+    }
+    if(g&&collapsed.indexOf(g)>=0&&!t.active)return;
     var d=document.createElement('div');
-    d.className='tab'+(t.pinned?' pinned':'')+(t.active?' active':'');
+    d.className='tab'+(t.pinned?' pinned':'')+(t.active?' active':'')+(g?' grouped g-'+g:'')+(t.sleeping?' sleeping':'');
     d.setAttribute('role','tab');
     d.setAttribute('aria-selected',t.active?'true':'false');
     d.title=t.url?t.title+'\n'+t.url:t.title;
@@ -505,11 +557,24 @@ document.addEventListener('keydown',function(ev){
         "insecure": ui_text(language, "Connexion non chiffrée (HTTP)", "Unencrypted connection (HTTP)"),
         "internal": ui_text(language, "Page interne Open Kitten", "Open Kitten internal page"),
         "zoomreset": ui_text(language, "Zoom — cliquer pour revenir à 100 %", "Zoom — click to reset to 100%"),
+        "groupToggle": ui_text(language, "Replier ou déplier le groupe", "Collapse or expand the group"),
+        "groups": {
+            "blue": group_label(language, "blue"),
+            "orange": group_label(language, "orange"),
+            "green": group_label(language, "green"),
+            "purple": group_label(language, "purple"),
+            "pink": group_label(language, "pink"),
+        },
     })
     .to_string();
     page = page
         .replace("%STRINGS%", &strings)
         .replace("%ENGINE%", engine_name);
+    if vertical {
+        page = page
+            .replace("<body>", "<body class=\"vertical\">")
+            .replace("</style>", &format!("{VERTICAL_CSS}</style>"));
+    }
     page.replace(
         "</body>",
         if private {
@@ -519,6 +584,31 @@ document.addEventListener('keydown',function(ev){
         },
     )
 }
+
+/// Extra rules that turn the top chrome into a left sidebar.
+const VERTICAL_CSS: &str = r#"
+body.vertical .chrome{flex-direction:column}
+body.vertical .topbar{flex-direction:column;height:auto;align-items:stretch}
+body.vertical .tabs{flex-direction:column;align-items:stretch;height:auto;max-height:calc(100vh - 240px);
+overflow-y:auto;overflow-x:hidden;width:100%;padding:6px;gap:3px;flex:none}
+body.vertical .tab{max-width:none;width:100%;flex:none}
+body.vertical .tab.pinned{min-width:0;max-width:none;justify-content:flex-start;padding:0 10px}
+body.vertical .tab.pinned .t{display:block}
+body.vertical .dragspace{width:100%;height:10px}
+body.vertical .winctl{width:100%;justify-content:flex-end}
+body.vertical .toolbar{flex-direction:row;flex-wrap:wrap;height:auto;padding:6px;gap:2px;
+border-top:1px solid rgba(222,219,255,.1)}
+body.vertical .urlbar{flex:1 1 100%;order:5;margin:2px 0;height:32px}
+body.vertical .toolbar .nav{order:1}
+body.vertical .toolbar #zoom{order:6}
+body.vertical .toolbar #find{order:7}
+body.vertical .toolbar #downloads{order:8}
+body.vertical .toolbar #menu-btn{order:9}
+body.vertical .bookmarks{height:auto;flex-wrap:wrap;max-height:96px;overflow-y:auto;justify-content:flex-start}
+body.vertical .newtab{align-self:flex-start}
+body.vertical .findbar{top:8px;right:8px;left:8px}
+body.vertical .findbar input{width:100%;min-width:0}
+"#;
 
 #[cfg(test)]
 mod tests {
@@ -530,6 +620,8 @@ mod tests {
             url: url.to_owned(),
             pinned,
             active,
+            group: String::new(),
+            sleeping: false,
         }
     }
 
@@ -545,10 +637,15 @@ mod tests {
 
     #[test]
     fn state_serializes_every_field_the_chrome_uses() {
+        let mut grouped = tab("Work", "https://work.example/", false, false);
+        grouped.group = "blue".to_owned();
+        grouped.sleeping = true;
         let tabs = vec![
             tab("kitten.example", "https://kitten.example/", false, true),
             tab("Pin", "https://pin.example/", true, false),
+            grouped,
         ];
+        let collapsed = vec!["blue".to_owned()];
         let bookmarks = vec!["https://a.example/".to_owned()];
         let json = state_json(&ChromeState {
             tabs: &tabs,
@@ -565,6 +662,7 @@ mod tests {
             downloads: 1,
             suggestions: &["https://kitten.example/".to_owned()],
             zoom: 1.25,
+            collapsed_groups: &collapsed,
         });
         for key in [
             "\"tabs\"",
@@ -579,6 +677,9 @@ mod tests {
             "\"downloads\"",
             "\"maximized\":true",
             "\"zoom\":1.25",
+            "\"collapsed\":[\"blue\"]",
+            "\"group\":\"blue\"",
+            "\"sleeping\":true",
         ] {
             assert!(json.contains(key), "missing {key} in {json}");
         }
@@ -662,6 +763,19 @@ mod tests {
         assert!(german.contains("Zur\u{00fc}ck"), "translated back button");
         assert!(german.contains("Neu laden"), "translated reload button");
         assert!(!german.contains("Actualiser"));
+    }
+
+    #[test]
+    fn vertical_tabs_render_a_sidebar_and_groups_have_chips() {
+        let vertical = html_for(false, "Kitten Search", UiLanguage::French, true);
+        assert!(vertical.contains("<body class=\"vertical\">"));
+        assert!(vertical.contains("body.vertical .tabs{flex-direction:column"));
+        assert!(vertical.contains("cmd:'togglegroup'"));
+        assert!(vertical.contains("gchip"));
+        assert!(vertical.contains("Groupe bleu"));
+        let horizontal = html(false, "Kitten Search", UiLanguage::French);
+        assert!(!horizontal.contains("body.vertical"));
+        assert!(horizontal.contains("cmd:'togglegroup'"), "groups work on top too");
     }
 
     #[test]

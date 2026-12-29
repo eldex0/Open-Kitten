@@ -372,11 +372,27 @@ pub fn privacy_page(language: UiLanguage) -> String {
     );
     let blocks = [
         (
-            ui_text(language, "Traqueurs bloqués", "Trackers blocked"),
+            ui_text(language, "Filtres publicitaires et traqueurs", "Ad and tracker filters"),
             ui_text(
                 language,
-                "Les requêtes vers les hôtes de pistage connus (doubleclick.net, google-analytics.com, googletagmanager.com, googlesyndication.com, facebook.net) sont refusées avant de quitter le navigateur. Le compteur de la barre d’outils est propre à chaque onglet.",
-                "Requests to known tracking hosts (doubleclick.net, google-analytics.com, googletagmanager.com, googlesyndication.com, facebook.net) are refused before leaving the browser. The toolbar counter is per tab.",
+                "Une liste de filtres embarquée (syntaxe Adblock Plus : hôtes, exceptions, options $third-party, $domain et types de ressource) bloque les publicités et les traqueurs connus avant qu’ils ne quittent le navigateur. Le compteur de la barre d’outils est propre à chaque onglet.",
+                "A bundled filter list (Adblock Plus syntax: hosts, exceptions, $third-party, $domain and resource-type options) blocks known ads and trackers before they leave the browser. The toolbar counter is per tab.",
+            ),
+        ),
+        (
+            ui_text(language, "Masquage d’éléments", "Element hiding"),
+            ui_text(
+                language,
+                "Les règles de masquage (##sélecteur) cachent dans la page les blocs publicitaires restants ; une exception #@# garde l’élément visible.",
+                "Element-hiding rules (##selector) hide the remaining ad blocks in the page; a #@# exception keeps the element visible.",
+            ),
+        ),
+        (
+            ui_text(language, "Bouclier par site", "Shields per site"),
+            ui_text(
+                language,
+                "Le bouton bouclier de la barre d’outils agit sur le site affiché : un clic coupe ou rallume le bouclier pour ce site seulement, et son état est mémorisé. Le réglage des paramètres coupe le bouclier pour tous les sites.",
+                "The toolbar shield button acts on the site you are viewing: one click turns shields off or on for that site only, and the state is remembered. The setting switch turns shields off for every site.",
             ),
         ),
         (
@@ -527,8 +543,8 @@ pub fn settings_page(
         ),
         toggle(
             "strict",
-            "Bouclier actif (blocage des traqueurs)",
-            "Shields on (tracker blocking)",
+            "Bouclier actif sur tous les sites",
+            "Shields on for every site",
             strict_tracking
         ),
         toggle(
@@ -1556,6 +1572,8 @@ mod tests {
     fn privacy_page_documents_shields_without_telemetry() {
         let page = privacy_page(UiLanguage::English);
         assert!(page.contains("Open Kitten Shields"));
+        assert!(page.contains("Ad and tracker filters"));
+        assert!(page.contains("Shields per site"));
         assert!(page.contains("No telemetry"));
         assert!(!page.to_lowercase().contains("c++"));
     }

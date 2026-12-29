@@ -10,6 +10,7 @@ use crate::local_search::{Document, Index, Origin};
 use crate::permissions::Permissions;
 use crate::prefs::Preferences;
 use crate::session::Session;
+use crate::shields::ShieldSettings;
 
 /// File names inside a profile directory.
 const PREFS_FILE: &str = "prefs.json";
@@ -18,6 +19,7 @@ const BOOKMARKS_FILE: &str = "bookmarks.json";
 const SESSION_FILE: &str = "session.json";
 const SEARCH_INDEX_FILE: &str = "search-index.json";
 const PERMISSIONS_FILE: &str = "permissions.json";
+const SHIELDS_FILE: &str = "shields.json";
 const SAVED_DOWNLOADS_FILE: &str = "downloads.json";
 
 /// A per-profile persistence store.
@@ -144,6 +146,15 @@ impl Store {
         self.write(PERMISSIONS_FILE, permissions)
     }
 
+    /// Per-site shield overrides.
+    pub fn load_shields(&self) -> ShieldSettings {
+        self.read(SHIELDS_FILE).unwrap_or_default()
+    }
+
+    pub fn save_shields(&self, shields: &ShieldSettings) -> std::io::Result<()> {
+        self.write(SHIELDS_FILE, shields)
+    }
+
     /// Downloads kept across sessions (newest first).
     pub fn load_saved_downloads(&self) -> Vec<SavedDownload> {
         self.read(SAVED_DOWNLOADS_FILE).unwrap_or_default()
@@ -231,6 +242,24 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn per_site_shields_round_trip_through_the_profile() {
+        let dir = temp_dir("shields");
+        let store = Store::open(&dir);
+        assert!(store.load_shields().is_enabled("example.org"));
+
+        let mut shields = ShieldSettings::default();
+        shields.toggle("example.org");
+        shields.toggle_scripts("other.example");
+        store.save_shields(&shields).unwrap();
+
+        let loaded = store.load_shields();
+        assert_eq!(loaded, shields);
+        assert!(!loaded.is_enabled("example.org"));
+        assert!(loaded.scripts_blocked("other.example"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn bundled_domains_stay_out_of_profile_files() {
         let directory = temp_dir("catalogue-profile");

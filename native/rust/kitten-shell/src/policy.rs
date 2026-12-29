@@ -1,9 +1,12 @@
 //! Navigation and resource policy (port of the C++ policy lambdas in
 //! `browser_tab.cpp`).
+//!
+//! Two layers: the URL policy (internal pages, safe schemes, HTTPS downgrade)
+//! and the shield filter engine from `kitten_security_core`, which decides
+//! which requests the bundled list blocks and which elements it hides.
 
 use kitten_engine::is_safe_web_url;
-
-use crate::security::is_tracking_host;
+use kitten_security_core::{bundled_shields, ResourceKind, ShieldEngine};
 
 /// Outcome of evaluating a top-level navigation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,8 +19,25 @@ pub enum NavigationDecision {
     Internal(String),
 }
 
-/// Evaluates a top-level navigation target.
+/// Evaluates a top-level navigation target with the bundled shield list.
 pub fn evaluate_navigation(
+    target: &str,
+    current_url: &str,
+    redirected: bool,
+    protection_enabled: bool,
+) -> NavigationDecision {
+    evaluate_navigation_with(
+        bundled_shields(),
+        target,
+        current_url,
+        redirected,
+        protection_enabled,
+    )
+}
+
+/// Evaluates a top-level navigation target against one filter engine.
+pub fn evaluate_navigation_with(
+    engine: &ShieldEngine,
     target: &str,
     current_url: &str,
     redirected: bool,
@@ -35,8 +55,7 @@ pub fn evaluate_navigation(
     let Ok(parsed) = url::Url::parse(target) else {
         return NavigationDecision::Block;
     };
-    let host = parsed.host_str().unwrap_or("");
-    if protection_enabled && is_tracking_host(host) {
+    if protection_enabled && engine.blocks(target, "", ResourceKind::Document) {
         return NavigationDecision::Block;
     }
     if protection_enabled && redirected {
@@ -49,8 +68,41 @@ pub fn evaluate_navigation(
     NavigationDecision::Allow
 }
 
+/// Guesses the resource type from the URL path, since WebView2 does not expose
+/// the fetch destination to the resource filter.
+pub fn resource_kind(target: &str) -> ResourceKind {
+    let path = target
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(target)
+        .to_ascii_lowercase();
+    let extension = path.rsplit_once('.').map(|(_, extension)| extension);
+    match extension {
+        Some("js" | "mjs" | "cjs") => ResourceKind::Script,
+        Some("css") => ResourceKind::Stylesheet,
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif") => {
+            ResourceKind::Image
+        }
+        Some("woff" | "woff2" | "ttf" | "otf" | "eot") => ResourceKind::Font,
+        Some("mp4" | "webm" | "mp3" | "ogg" | "wav" | "m4a" | "m4v" | "mov") => {
+            ResourceKind::Media
+        }
+        _ => ResourceKind::Other,
+    }
+}
+
 /// Evaluates a sub-resource load. Returns `true` to allow the load.
 pub fn evaluate_resource(target: &str, protection_enabled: bool) -> bool {
+    evaluate_resource_with(bundled_shields(), target, "", protection_enabled)
+}
+
+/// Evaluates a sub-resource load for a page, with one filter engine.
+pub fn evaluate_resource_with(
+    engine: &ShieldEngine,
+    target: &str,
+    page_url: &str,
+    protection_enabled: bool,
+) -> bool {
     let Ok(parsed) = url::Url::parse(target) else {
         // Non-parseable (e.g. non-http) resources are allowed.
         return true;
@@ -61,7 +113,7 @@ pub fn evaluate_resource(target: &str, protection_enabled: bool) -> bool {
     if !protection_enabled {
         return true;
     }
-    !is_tracking_host(parsed.host_str().unwrap_or(""))
+    !engine.blocks(target, page_url, resource_kind(target))
 }
 
 #[cfg(test)]
@@ -117,5 +169,56 @@ mod tests {
             false
         ));
         assert!(evaluate_resource("data:text/plain,hi", true));
+    }
+
+    #[test]
+    fn a_page_rule_uses_the_page_host_and_resource_type() {
+        let engine = ShieldEngine::parse(
+            "||cdn.example^$third-party,script\n||cdn.example^$domain=ok.example\n",
+        );
+        // Third-party script from the CDN: blocked.
+        assert!(!evaluate_resource_with(
+            &engine,
+            "https://cdn.example/app.js",
+            "https://site.example/",
+            true
+        ));
+        // The same file on the CDN's own page is first-party: allowed.
+        assert!(evaluate_resource_with(
+            &engine,
+            "https://cdn.example/app.js",
+            "https://cdn.example/",
+            true
+        ));
+        // An image from the same host is not a script: allowed.
+        assert!(evaluate_resource_with(
+            &engine,
+            "https://cdn.example/logo.png",
+            "https://site.example/",
+            true
+        ));
+        // `$domain=` restricts the rule to one page host.
+        assert!(!evaluate_resource_with(
+            &engine,
+            "https://cdn.example/logo.png",
+            "https://ok.example/",
+            true
+        ));
+        assert!(evaluate_resource_with(
+            &engine,
+            "https://cdn.example/logo.png",
+            "https://other.example/",
+            true
+        ));
+    }
+
+    #[test]
+    fn resource_kinds_come_from_the_extension() {
+        assert_eq!(resource_kind("https://a.test/x/app.js?v=2"), ResourceKind::Script);
+        assert_eq!(resource_kind("https://a.test/style.CSS"), ResourceKind::Stylesheet);
+        assert_eq!(resource_kind("https://a.test/pic.webp"), ResourceKind::Image);
+        assert_eq!(resource_kind("https://a.test/f.woff2"), ResourceKind::Font);
+        assert_eq!(resource_kind("https://a.test/v.mp4"), ResourceKind::Media);
+        assert_eq!(resource_kind("https://a.test/api/data"), ResourceKind::Other);
     }
 }

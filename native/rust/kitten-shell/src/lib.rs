@@ -23,6 +23,7 @@ pub mod search;
 pub mod security;
 pub mod selfcheck;
 pub mod session;
+pub mod shields;
 pub mod store;
 pub mod tab;
 pub mod url_input;
@@ -48,7 +49,10 @@ pub use pages::{
 };
 pub use permissions::{PermissionEntry, Permissions};
 pub use presenter::{bitmap_info_header, to_bgra_top_down, to_dib_bottom_up};
-pub use policy::{evaluate_navigation, evaluate_resource, NavigationDecision};
+pub use policy::{
+    evaluate_navigation, evaluate_navigation_with, evaluate_resource, evaluate_resource_with,
+    resource_kind, NavigationDecision,
+};
 pub use prefs::{normalized_zoom, Preferences, ZOOM_CHOICES};
 pub use profile::{
     extract_urls, import_bookmarks, merge_bookmarks, ExportedPreferences, ExportedProfile,
@@ -62,6 +66,7 @@ pub use search::{
 };
 pub use security::{clean_url, is_tracking_host};
 pub use session::{Session, SessionTab, MAX_RESTORED_TABS};
+pub use shields::{ShieldSettings, SiteShield};
 pub use store::Store;
 pub use tab::NavigationHistory;
 pub use url_input::resolve_input;

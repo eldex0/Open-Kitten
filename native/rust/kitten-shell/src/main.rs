@@ -18,14 +18,16 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use kitten_security_core::bundled_shields;
 use kitten_shell::{
-    accounts_page, bookmarks_page, chrome, clean_url, downloads, error_page, evaluate_navigation,
-    evaluate_resource, extract_urls, history_page, home_page, human_size, import_bookmarks,
-    language_code, language_from_code, local_search::Index, merge_bookmarks,
-    normalized_search_engine, normalized_zoom, permissions_page, privacy_page, resolve_input,
-    search_engine_name, search_page, search_url, selfcheck, settings_page, tabs_page, ui_text,
-    Accounts, DownloadRow, History, NavigationDecision, Permissions, Preferences, SavedDownload,
-    Session, SessionTab, Store, UiLanguage,
+    accounts_page, bookmarks_page, chrome, clean_url, downloads, error_page,
+    evaluate_navigation_with, evaluate_resource_with, extract_urls, history_page, home_page,
+    human_size, import_bookmarks, language_code, language_from_code, local_search::Index,
+    merge_bookmarks, normalized_search_engine, normalized_zoom, permissions_page, privacy_page,
+    resolve_input, search_engine_name, search_page, search_url, selfcheck, settings_page,
+    shields::host_of as site_host, tabs_page, ui_text, Accounts, DownloadRow, History,
+    NavigationDecision, Permissions, Preferences, SavedDownload, Session, SessionTab,
+    ShieldSettings, Store, UiLanguage,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -136,6 +138,9 @@ struct App {
     url: Rc<RefCell<String>>,
     title: Rc<RefCell<String>>,
     protection: Rc<Cell<bool>>,
+    /// Per-site shield overrides (Brave model): shields off or scripts blocked
+    /// for one site, remembered across restarts.
+    site_shields: Rc<RefCell<ShieldSettings>>,
     safe_view: Rc<Cell<bool>>,
     restore_session: Rc<Cell<bool>>,
     bookmarks_bar: Rc<Cell<bool>>,
@@ -850,7 +855,7 @@ impl App {
             tabs: &views,
             url: &url,
             bookmarked: bookmarks.iter().any(|bookmark| *bookmark == url),
-            protection: self.protection.get(),
+            protection: self.shields_for_url(&url),
             blocked,
             bookmarks: &bookmarks,
             safe_view: self.safe_view.get(),
@@ -1683,6 +1688,8 @@ impl App {
                 *self.engine.borrow_mut() = defaults.search_engine.clone();
                 self.safe_view.set(defaults.prefer_safe_view);
                 self.protection.set(defaults.strict_tracking);
+                *self.site_shields.borrow_mut() = ShieldSettings::default();
+                self.save_shields();
                 self.restore_session.set(defaults.restore_session);
                 self.bookmarks_bar.set(defaults.show_bookmarks_bar);
                 self.autosave.set(defaults.password_autosave);
@@ -1824,7 +1831,7 @@ impl App {
             view,
             self.window.get(),
             url,
-            self.protection.get(),
+            self.shields_for_url(url),
             self.language.get(),
         );
         self.mark_loaded(tab_id);
@@ -1856,8 +1863,9 @@ impl App {
             self.start_safe_view(tab_id, &target);
         } else if let Some(view) = self.content_view.borrow().as_ref() {
             // A tab that showed a Safe View page keeps scripting off until the
-            // next normal navigation re-enables it.
-            set_view_scripts(view, true);
+            // next normal navigation re-enables it, unless the site blocks
+            // scripts on purpose.
+            set_view_scripts(view, !self.scripts_blocked_for(&target));
             match view.navigate(&target) {
                 Ok(()) => stage("navigate accepted"),
                 Err(error) => eprintln!("[navigate] {target} failed: {error:?}"),
@@ -2428,9 +2436,55 @@ impl App {
         self.navigate("kitten://home");
     }
 
+    /// Shields effective for a URL: the global switch and the site override.
+    fn shields_for_url(&self, url: &str) -> bool {
+        self.protection.get() && self.site_shields.borrow().enabled_for(url)
+    }
+
+    /// `true` when JavaScript must be blocked for a URL (site switch + global).
+    fn scripts_blocked_for(&self, url: &str) -> bool {
+        self.protection.get() && self.site_shields.borrow().scripts_blocked_for(url)
+    }
+
+    fn save_shields(&self) {
+        if !self.private {
+            let _ = self.store.save_shields(&self.site_shields.borrow());
+        }
+    }
+
+    /// The shield button: on a web page it flips shields for that site only
+    /// (Brave model) and reloads the page; on an internal page it flips the
+    /// global switch.
     fn toggle_shields(&self) {
-        self.protection.set(!self.protection.get());
-        self.persist();
+        let url = self.url.borrow().clone();
+        if let Some(host) = site_host(&url) {
+            let enabled = self.site_shields.borrow_mut().toggle(&host);
+            stage(&format!(
+                "shields for {host}: {}",
+                if enabled { "on" } else { "off" }
+            ));
+            self.save_shields();
+            self.reload();
+        } else {
+            self.protection.set(!self.protection.get());
+            self.persist();
+        }
+        self.push();
+    }
+
+    /// Blocks or allows JavaScript for the current site only (menu item).
+    fn toggle_site_scripts(&self) {
+        let url = self.url.borrow().clone();
+        let Some(host) = site_host(&url) else {
+            return;
+        };
+        let blocked = self.site_shields.borrow_mut().toggle_scripts(&host);
+        stage(&format!(
+            "scripts for {host}: {}",
+            if blocked { "blocked" } else { "allowed" }
+        ));
+        self.save_shields();
+        self.reload();
         self.push();
     }
 
@@ -2763,6 +2817,7 @@ enum MenuCommand {
     TabSearch,
     DownloadFolder,
     Privacy,
+    BlockScripts,
     SitePermissions,
     CopyAddress,
     Settings,
@@ -2792,6 +2847,7 @@ impl MenuCommand {
                 let html = privacy_page(app.language.get());
                 app.show("kitten://privacy", &html);
             }
+            Self::BlockScripts => app.toggle_site_scripts(),
             Self::SitePermissions => app.show_permissions(),
             Self::CopyAddress => app.copy_address(),
             Self::Settings => app.show_settings(),
@@ -2877,6 +2933,13 @@ fn menu_entries(language: UiLanguage, account: &str) -> Vec<MenuEntry> {
         ),
         MenuEntry::Item(MenuCommand::Privacy, text("Bouclier", "Shields")),
         MenuEntry::Item(
+            MenuCommand::BlockScripts,
+            text(
+                "Bloquer les scripts sur ce site",
+                "Block scripts on this site",
+            ),
+        ),
+        MenuEntry::Item(
             MenuCommand::SitePermissions,
             text("Permissions des sites…", "Site permissions…"),
         ),
@@ -2926,11 +2989,13 @@ fn install_tab_handlers(
                     return;
                 }
                 let current = app.tab(tab_id).map(|tab| tab.url).unwrap_or_default();
-                match evaluate_navigation(
+                let shields_on = app.shields_for_url(&target);
+                match evaluate_navigation_with(
+                    bundled_shields(),
                     &target,
                     &current,
                     args.is_redirected(),
-                    app.protection.get(),
+                    shields_on,
                 ) {
                     NavigationDecision::Allow => {
                         app.set_local_token(tab_id, None);
@@ -2945,9 +3010,9 @@ fn install_tab_handlers(
                             let _ = args.set_cancel(true);
                             app.start_safe_view(tab_id, &target);
                         } else {
-                            // Leaving a Safe View page: the reader document turned
-                            // scripting off, so turn it back on for the web page.
-                            set_view_scripts(&renderer, true);
+                            // Leaving a Safe View page: turn scripting back on for
+                            // the web page, unless this site blocks scripts.
+                            set_view_scripts(&renderer, !app.scripts_blocked_for(&target));
                         }
                         if tab_id == app.active_tab_id() {
                             app.push();
@@ -2981,13 +3046,21 @@ fn install_tab_handlers(
         }
     }
 
-    // Shields: refuse tracker sub-resources and count them per tab.
+    // Shields: refuse tracker and ad sub-resources with the bundled filter
+    // list, using the page host and resource type, and count them per tab.
     {
         let app = app.clone();
         if let Ok(registration) =
             view.on_web_resource_requested("*", move |request: WebResourceRequest| {
                 let uri = request.uri();
-                if app.protection.get() && !evaluate_resource(&uri, true) {
+                if !uri.starts_with("http") {
+                    return None;
+                }
+                let page_url = app.tab(tab_id).map(|tab| tab.url).unwrap_or_default();
+                if !app.shields_for_url(&page_url) {
+                    return None;
+                }
+                if !evaluate_resource_with(bundled_shields(), &uri, &page_url, true) {
                     app.count_blocked(tab_id);
                     return Some(
                         WebResourceResponse::new(Vec::<u8>::new()).status(204, "No Content"),
@@ -3284,6 +3357,17 @@ fn install_tab_handlers(
                 return;
             };
             let url = app.tab(tab_id).map(|tab| tab.url).unwrap_or_default();
+            if url.starts_with("http") && !app.safe_view.get() && app.shields_for_url(&url) {
+                let css = bundled_shields().cosmetic_css(&url);
+                if !css.is_empty() {
+                    if let Ok(encoded) = serde_json::to_string(&css) {
+                        let script = format!(
+                            "(function(){{if(document.getElementById('kitten-shields-css'))return;var s=document.createElement('style');s.id='kitten-shields-css';s.textContent={encoded};(document.head||document.documentElement).appendChild(s);}})()"
+                        );
+                        let _ = renderer.execute_script(&script, |_| {});
+                    }
+                }
+            }
             if app.private || !url.starts_with("http") {
                 return;
             }
@@ -3737,6 +3821,11 @@ fn main() -> windows_webview::Result<()> {
         url: Rc::new(RefCell::new(first_url)),
         title: Rc::new(RefCell::new("Open Kitten".to_owned())),
         protection: Rc::new(Cell::new(prefs.strict_tracking)),
+        site_shields: Rc::new(RefCell::new(if private {
+            ShieldSettings::default()
+        } else {
+            store.load_shields()
+        })),
         safe_view: Rc::new(Cell::new(prefs.prefer_safe_view)),
         restore_session: Rc::new(Cell::new(prefs.restore_session)),
         bookmarks_bar: Rc::new(Cell::new(prefs.show_bookmarks_bar)),

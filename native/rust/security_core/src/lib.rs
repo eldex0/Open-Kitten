@@ -1,4 +1,12 @@
-//! Memory-safe privacy primitives for Open Kitten 2.0.
+//! Memory-safe privacy primitives for Open Kitten 1.0.
+//!
+//! `filters` holds the Brave-style shield filter engine (network rules,
+//! exceptions and element hiding); the rest keeps tracking-parameter stripping
+//! and the small tracking-host table used for top-level navigation.
+
+pub mod filters;
+
+pub use filters::{bundled as bundled_shields, host_of, ResourceKind, ShieldEngine};
 
 use std::ffi::{c_char, CStr};
 use std::ptr;

@@ -1,13 +1,13 @@
 # CODEX — état d'Open Kitten
 
-Mis à jour le 2026-12-29, sur `102291f`. Ce fichier dit ce qui est fait, ce
+Mis à jour le 2026-12-29, après le bouclier par site (modèle Brave). Ce fichier dit ce qui est fait, ce
 qui reste et comment vérifier. Il ne remplace ni `README.md` (usage) ni
 `docs/` (contrats).
 
 ## En un regard
 
 La version Windows 1.0.0 est disponible en ZIP portable et en installateur.
-Validation locale sur Windows x64 : 187 tests Rust, 9 tests de recherche, 18
+Validation locale sur Windows x64 : 200 tests Rust, 9 tests de recherche, 18
 contrôles intégrés. Le cycle d'installation, de réinstallation et de
 désinstallation a été testé par l'agent précédent, pas relancé ici.
 
@@ -27,8 +27,13 @@ désinstallation a été testé par l'agent précédent, pas relancé ici.
   contextuel), barre d'adresse avec complétions, favoris, historique,
   téléchargements persistés (`downloads.json`), fenêtres privées, session
   restaurée, recherche dans la page, zoom, raccourcis clavier, menus natifs.
-- Bouclier par onglet : hôtes de pistage refusés, paramètres `utm_*` et
-  semblables retirés, redirections HTTPS→HTTP refusées.
+- Bouclier modèle Brave, par site : liste de filtres embarquée (syntaxe
+  Adblock Plus : hôtes, exceptions, `$third-party`, `$domain=`, types de
+  ressource) dans `security_core/src/filters.rs` et `shields_list.txt` ;
+  masquage d’éléments (`##sélecteur`) injecté dans la page ; le bouton bouclier
+  coupe ou rallume le bouclier pour le site affiché (`shields.json`) ; le menu
+  bloque les scripts pour le site courant ; compteur par onglet ; paramètres
+  `utm_*` retirés, redirections HTTPS→HTTP refusées.
 - Lecture isolée (`Ctrl+E`) : `kitten-engine` analyse le document, le nettoie et
   `reader_html` ne ré-émet que du balisage sûr.
 - Barre de titre maison : `WS_CAPTION` retiré, `WS_THICKFRAME` gardé
@@ -82,7 +87,7 @@ allocation `Canvas` non bornée.
 
 | Commande | Résultat |
 |---|---|
-| `cargo test --workspace` | 187 tests, 0 échec (28 moteur, 3 sécurité, 5 installeur, 151 shell) |
+| `cargo test --workspace` | 200 tests, 0 échec (28 moteur, 10 sécurité, 5 installeur, 157 shell) |
 | `cargo test --manifest-path kitten-search-rs/Cargo.toml` | 9 tests, 0 échec |
 | `cargo build --release --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten` | OK, `open-kitten.exe` 2,4 Mo |
 | `open-kitten.exe --self-test` | `18 of 18 checks passed`, exit 0, WebView2 158.0.4370.45 |
@@ -94,6 +99,9 @@ smoke tests `--ui-smoke-test` / `--private-smoke-test`, et l'installation
 réelle.
 
 ## Ce qui reste
+
+Prochaine étape du modèle Brave : HTTPS-Only, puis groupes d’onglets, onglets
+verticaux et mise en veille, puis pause/reprise des téléchargements.
 
 ### 1. Brancher le moteur dans les onglets — le vrai travail
 
@@ -111,26 +119,34 @@ pas de shaping réel (bitmap 5×7, accents repliés) ; pas de `text-align`,
 de `position` ni de conformité html5lib. Un rayon uniforme CSS et la
 compression PNG sont pris en charge.
 
-### 3. Android
+### 3. Bouclier : suite du modèle Brave
+
+Liste de filtres fixe et embarquée : pas de téléchargement ni de mise à jour de
+listes (EasyList, uBlock), pas de règles procédurales `#?#` ni d’expressions
+régulières (ignorées, jamais élargies). Le blocage de scripts par site n’a pas
+encore de panneau dédié (entrée de menu seulement). Pas d’anti-empreinte
+numérique.
+
+### 4. Android
 
 Le dossier `android/` (Kotlin/Gradle, 10 fichiers `.kt`, APK de test dans
 `release/`) n'est pas suivi par git. L'application utilise le WebView Android,
 DuckDuckGo au lieu de Kitten Search local, et n'a pas de CI. Décider : l'ajouter
 au dépôt (après vérification des tailles) ou le sortir de l'arbre.
 
-### 4. Finitions de la barre maison
+### 5. Finitions de la barre maison
 
 Le glyphe distingue agrandissement et restauration. Le survol du bouton réduit
 ou agrandi pour ouvrir les Snap Layouts de Windows 11 reste à intégrer ; d'ici
 là, `--native-frame` les fournit.
 
-### 5. Installeur
+### 6. Installeur
 
 La signature de la publication, la mise à jour automatique, l'installation par
 machine (HKLM) et le raccourci Bureau restent ouverts. L'assistant repose sur
 PowerShell et WinForms.
 
-### 6. Dette de documentation et d'outillage
+### 7. Dette de documentation et d'outillage
 
 `kitten-search-rs` garde son workspace séparé (testé par la CI et le script de
 distribution). `docs/IMPROVEMENTS.md` liste 131 changements livrés et un

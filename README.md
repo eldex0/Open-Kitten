@@ -51,8 +51,13 @@ Behaviour:
   engine. Bare hosts are upgraded to HTTPS. Brave Search, Qwant, DuckDuckGo,
   Google, Bing, Ecosia and Startpage can be selected in Settings. Kitten Search
   also supports `-word` to exclude matching results from a local search.
-- Tracker hosts are blocked before the request leaves the browser, and HTTPS to
-  HTTP redirects are refused. Twenty languages cover the built-in pages and the
+- **Shields per site (Brave model)**: a bundled Adblock Plus filter list
+  blocks known ad and tracker hosts before the request leaves the browser,
+  hides ad elements with `##selector` rules and counts blocked requests per
+  tab. The toolbar shield button turns shields off or on for the current site
+  only and remembers that choice (`shields.json`); the menu can block scripts
+  for the current site; the settings switch turns shields off for every site.
+  HTTPS to HTTP redirects are refused. Twenty languages cover the built-in pages and the
   chrome (toolbar, menu, find bar), picked on the new tab or in settings; a
   string a catalogue does not translate falls back to English.
 - **Local accounts**: each account owns a profile folder (`accounts.json` at the
@@ -88,6 +93,8 @@ Behaviour:
 - Each tab keeps its own Chromium renderer, so memory grows with open tabs.
 - Releases can be signed during packaging. Updates are installed manually.
 - No extension manager UI (WebView2 extensions are disabled intentionally).
+- The shield filter list is bundled and curated; it does not download or
+  auto-update external lists, and procedural (`#?#`) or regex rules are ignored.
 - Kitten Safe View is a reduced reading mode, not a security boundary; see
   `SECURITY.md`.
 - Downloads are listed from `downloads.json` and survive a restart; there is
@@ -161,6 +168,7 @@ native/rust/kitten-shell/src/
     store.rs, prefs.rs, session.rs, history.rs, profile.rs, localization.rs
     accounts.rs        local accounts: names, active folder, switching
     permissions.rs     per-site permission memory
+    shields.rs         per-site shields: on/off and script blocking
     trusted_page.rs    nonce that authenticates internal-page messages
     presenter.rs       Kitten Engine canvas to Win32 DIB
 native/rust/kitten-engine/     HTML parser, CSS, layout, URL policy, PNG output
@@ -192,8 +200,9 @@ of the internal home page painted by Kitten Engine, or
   WebView2 refuses a read-only profile folder, so when that one cannot be used
   the browser falls back to `%APPDATA%`, then to `Open Kitten Data` next to the
   executable, and reports the folder it kept on stderr.
-- Tracker blocking and URL cleanup run locally; the tracker list and parameter
-  list live in `native/rust/security_core/src/lib.rs`.
+- Shield filtering and URL cleanup run locally; the bundled filter list
+  (`shields_list.txt`), tracker table and parameter list live in
+  `native/rust/security_core/src/`.
 - `kitten://privacy` lists exactly what is blocked, and settings state the
   default search endpoint.
 

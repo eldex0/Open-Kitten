@@ -21,6 +21,10 @@ out everything that phones home.
   window and JavaScript context, so switching keeps scroll, form state and
   back/forward history. Cost: memory grows with the number of open tabs.
 - Address and search field, back/forward/reload/home, tab titles from the page
+- Brave-style shields: a bundled Adblock Plus filter list (network rules,
+  exceptions, `$third-party`, `$domain=` and resource-type options), element
+  hiding with `##selector` and `#@#` exceptions, shields switched off per site
+  with the remembered state, and scripts blocked per site from the menu
 - Per-tab tracker counter in the shields button, plus a shields page explaining
   each protection
 - Bookmark add/remove (`Ctrl+D`), bookmarks bar (toggleable), bookmarks page,
@@ -55,4 +59,5 @@ out everything that phones home.
   background tab to save memory).
 - Downloads resume/pause UI.
 - Automatic HTTPS upgrades beyond typing a bare host.
-- Built-in ad-block filter lists (only the fixed tracker-host list is filtered).
+- Downloading or auto-updating filter lists: the bundled list is curated and
+  fixed, and procedural (`#?#`) or regex rules are ignored.

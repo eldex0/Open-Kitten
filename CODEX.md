@@ -1,24 +1,22 @@
 # CODEX — état d'Open Kitten
 
-Mis à jour le 2026-12-02, sur `89258a8`. Ce fichier dit ce qui est fait, ce
+Mis à jour le 2026-12-29, sur `102291f`. Ce fichier dit ce qui est fait, ce
 qui reste et comment vérifier. Il ne remplace ni `README.md` (usage) ni
 `docs/` (contrats).
 
 ## En un regard
 
 La version Windows 1.0.0 est disponible en ZIP portable et en installateur.
-Validation locale sur Windows x64 : 180 tests Rust, 9 tests de recherche, 18
-contrôles intégrés, démarrage standard et privé avec vérification du chargement
-des deux vues. Le cycle d'installation, de réinstallation et de désinstallation
-a été testé dans un dossier temporaire avec espaces et accents. La
-désinstallation a préservé le profil et un fichier étranger à l'installation.
+Validation locale sur Windows x64 : 187 tests Rust, 9 tests de recherche, 18
+contrôles intégrés. Le cycle d'installation, de réinstallation et de
+désinstallation a été testé par l'agent précédent, pas relancé ici.
 
 | Question | Réponse courte | Détail |
 |---|---|---|
-| Le navigateur est-il en Rust ? | Oui, `native/rust/` | Le navigateur et l'installeur sont compilés avec Cargo. |
-| A-t-il son propre moteur ? | Oui, `kitten-engine`, utilisé pour la lecture isolée, la politique d'URL et l'aperçu Win32 | les onglets interactifs passent par WebView2 |
-| A-t-il son propre installeur ? | Oui, `kitten-setup`, sans outil externe | non signé, voir reste 4 |
-| La barre de titre Windows est-elle là ? | Le navigateur dessine la sienne | pas de menu d'aimantage, voir reste 3 |
+| Le navigateur est-il en Rust ? | Oui, `native/rust/` (≈16 000 lignes) | seul shell maintenu ; le C++/Qt et CMake sont supprimés |
+| A-t-il son propre moteur ? | Oui, `kitten-engine`, utilisé pour la lecture isolée, la politique d'URL et l'aperçu Win32 | les onglets interactifs passent par WebView2, voir reste 1 |
+| A-t-il son propre installeur ? | Oui, `kitten-setup`, sans outil externe | non signé par défaut, voir reste 4 |
+| La barre de titre Windows est-elle là ? | Le navigateur dessine la sienne | `--native-frame` rend la barre Windows, voir reste 3 |
 | Quelle palette ? | celle de kittencode.net | `#0b0c1a`, `#9164ed`, `#c6b0ff`, `#ffb567`, `#a4ffdc` |
 
 ## Ce qui est fait
@@ -33,20 +31,24 @@ désinstallation a préservé le profil et un fichier étranger à l'installatio
   semblables retirés, redirections HTTPS→HTTP refusées.
 - Lecture isolée (`Ctrl+E`) : `kitten-engine` analyse le document, le nettoie et
   `reader_html` ne ré-émet que du balisage sûr.
-- Barre de titre maison : `WS_CAPTION` retiré, `WS_THICKFRAME` gardé (redimensionnement,
-  aimantage, ombre), boutons réduire/agrandir/fermer dans la barre d'onglets,
-  déplacement par la bande d'onglets. Échappatoire
-  `OPEN_KITTEN_NATIVE_FRAME=1`.
+- Barre de titre maison : `WS_CAPTION` retiré, `WS_THICKFRAME` gardé
+  (redimensionnement, aimantage, ombre), boutons réduire/agrandir/fermer dans
+  la barre d'onglets, déplacement par la bande d'onglets. `--native-frame` ou
+  `OPEN_KITTEN_NATIVE_FRAME=1` rend la barre système.
 - Palette et style de `kittencode.net` appliqués à la barre et à toutes les
   pages internes : fond dégradé violet/turquoise, surbrillance en verre,
   pastilles, titres en dégradé, Geist avec repli système.
+- Aperçu Win32 autonome : `--engine` ouvre la page d'accueil interne peinte par
+  `kitten_engine::render_document` et `StretchDIBits`, sans WebView2 ;
+  `--engine-render=<png>` exporte l'image.
 
 ### Le moteur (`kitten-engine`)
 
 - `html.rs` : analyseur tolérant, arbre pré-ordre, limite 50 000 nœuds / 256 de
   profondeur.
 - `css.rs` : sélecteurs (type, `.classe`, `#id`, descendants), `border`,
-  valeurs multiples, unités `px/%/em/rem/vw/vh`, at-rules sautées.
+  valeurs multiples, unités `px/%/em/rem/vw/vh`, at-rules sautées, rayon
+  uniforme.
 - `layout.rs` : boîtes bloc et inline, marges fusionnées une fois, `padding`
   droit, largeur des images, limite de largeur.
 - `font.rs` : bitmap 5×7, accents repliés sur la lettre de base.
@@ -57,14 +59,18 @@ désinstallation a préservé le profil et un fichier étranger à l'installatio
 
 ### L'installeur (`kitten-setup`)
 
-- Rust pur, aucun outil externe, 2,5 Mo, charge utile embarquée (2,1 Mio :
-  navigateur + `WebView2Loader.dll`).
+- Rust pur, charge utile embarquée (2,5 Mio : navigateur +
+  `WebView2Loader.dll`), 3,0 Mo au total.
+- Assistant PowerShell/WinForms : choix du dossier, lancement après
+  installation, réutilisation du dossier enregistré lors d'une mise à jour.
 - Installe dans `%LOCALAPPDATA%\Programs\OpenKitten`, raccourci Menu Démarrer,
-  entrée HKCU de désinstallation.
-- `--check` imprime le plan sans rien écrire, `--uninstall` défait tout,
-  `--dir <chemin>` change la cible.
-- `packaging/build-rust.ps1` produit `release/OpenKitten-1.0.0-portable.zip` et
-  `release/OpenKitten-1.0.0-setup.exe`.
+  entrée HKCU de désinstallation, conserve le profil et les fichiers étrangers.
+- `--check` imprime le plan sans rien écrire, `--silent` se passe de
+  l'assistant, `--license` affiche la licence, `--uninstall` retire les fichiers
+  installés, `--dir <chemin>` change la cible.
+- `packaging/build-rust.ps1` produit `release/OpenKitten-1.0.0-portable.zip`,
+  `release/OpenKitten-1.0.0-setup.exe` et `SHA256SUMS.txt` ; accepte un
+  certificat Authenticode (`-SigningThumbprint`, `-TimestampUrl`).
 
 ### Corrections
 
@@ -76,63 +82,61 @@ allocation `Canvas` non bornée.
 
 | Commande | Résultat |
 |---|---|
-| `cargo test --workspace` | 179 tests, 0 échec (26 moteur, 3 sécurité, 5 installeur, 145 shell) |
+| `cargo test --workspace` | 187 tests, 0 échec (28 moteur, 3 sécurité, 5 installeur, 151 shell) |
 | `cargo test --manifest-path kitten-search-rs/Cargo.toml` | 9 tests, 0 échec |
-| `cargo build --release --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten` | OK |
+| `cargo build --release --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten` | OK, `open-kitten.exe` 2,4 Mo |
 | `open-kitten.exe --self-test` | `18 of 18 checks passed`, exit 0, WebView2 158.0.4370.45 |
-| `cargo clippy --workspace --all-targets` | aucun avertissement nouveau (style préexistant seulement) |
-| `kitten-setup.exe --check` | `embedded payload, 2 file(s), 2.1 MiB`, rien écrit |
+| `cargo clippy --workspace --all-targets` | 34 avertissements, non bloquants |
+| `kitten-setup.exe --check` | `embedded payload, 2 file(s), 2.5 MiB`, rien écrit |
 
-Non vérifié : l'interface à l'écran (pas de fenêtre observable ici), les
+Non vérifié ici : l'interface à l'écran (pas de fenêtre observable), les
 smoke tests `--ui-smoke-test` / `--private-smoke-test`, et l'installation
-réelle (elle écrit dans le registre et AppData).
+réelle.
 
 ## Ce qui reste
 
-Les résultats chiffrés ci-dessus décrivent le point de départ. La CI et le
-script de distribution vérifient aussi l'installeur et testent séparément
-`kitten-search-rs`.
+### 1. Brancher le moteur dans les onglets — le vrai travail
 
-### 1. Brancher le moteur dans la fenêtre — le vrai travail
+`--engine` est un aperçu statique, sans interaction. Le navigateur interactif
+continue d'utiliser WebView2. Chemin proposé, du plus sûr au plus risqué :
 
-`--engine` affiche un aperçu Win32 autonome de l'accueil avec
-`kitten_engine::render_document` et `StretchDIBits`. `--engine-render=<png>`
-exporte l'image. Le navigateur interactif continue d'utiliser WebView2.
-
-Chemin proposé, du plus sûr au plus risqué :
-
-1. Comparer l'aperçu avec la page WebView2.
-2. Intégrer le rendu interactif à un onglet de diagnostic.
+1. Comparer l'aperçu `--engine` avec la page WebView2.
+2. Intégrer le rendu du moteur à un onglet de diagnostic.
 3. Étendre page par page après validation de la parité.
 
 ### 2. Limites connues du moteur
 
 Pas de flexbox ni de grid ; pas de décodeur d'image (boîte de remplacement) ;
-pas de shaping réel (bitmap 5×7, accents repliés), de `text-align`,
-de `position` ou de conformité html5lib. Un rayon uniforme CSS et la
+pas de shaping réel (bitmap 5×7, accents repliés) ; pas de `text-align`,
+de `position` ni de conformité html5lib. Un rayon uniforme CSS et la
 compression PNG sont pris en charge.
 
-### 3. Finitions de la barre maison
+### 3. Android
 
-Le glyphe distingue agrandissement et restauration. `--native-frame` active la
-barre système avec Snap Layouts. Le survol du bouton HTML dans la barre
-maison reste à intégrer.
+Le dossier `android/` (Kotlin/Gradle, 10 fichiers `.kt`, APK de test dans
+`release/`) n'est pas suivi par git. L'application utilise le WebView Android,
+DuckDuckGo au lieu de Kitten Search local, et n'a pas de CI. Décider : l'ajouter
+au dépôt (après vérification des tailles) ou le sortir de l'arbre.
 
-### 4. Installeur
+### 4. Finitions de la barre maison
 
-Le packaging accepte un certificat Authenticode et vérifie les signatures.
-L'installeur propose `--license` et retire uniquement ses propres fichiers.
-L'assistant graphique existe et reprend le dossier déjà enregistré lors d'une
-mise à jour. La signature de la publication, la mise à jour automatique,
-l'installation par machine et le raccourci Bureau restent ouverts.
+Le glyphe distingue agrandissement et restauration. Le survol du bouton réduit
+ou agrandi pour ouvrir les Snap Layouts de Windows 11 reste à intégrer ; d'ici
+là, `--native-frame` les fournit.
 
-### 5. Dette de documentation et d'outillage
+### 5. Installeur
 
-`kitten-search-rs` conserve son workspace séparé. La CI et le script de
-distribution lancent ses tests. `docs/IMPROVEMENTS.md` sépare l'historique
-livré du backlog.
-Fichiers non suivis, laissés hors commits : `open-kitten.png`,
-`tools/cdp.mjs`, `tools/list-windows.ps1`, `tools/ui-review.ps1`.
+La signature de la publication, la mise à jour automatique, l'installation par
+machine (HKLM) et le raccourci Bureau restent ouverts. L'assistant repose sur
+PowerShell et WinForms.
+
+### 6. Dette de documentation et d'outillage
+
+`kitten-search-rs` garde son workspace séparé (testé par la CI et le script de
+distribution). `docs/IMPROVEMENTS.md` liste 131 changements livrés et un
+backlog séparé. `main.rs` (≈3 600 lignes) reste à découper. 34 avertissements
+Clippy à traiter avant de rendre le lint bloquant. `release/` garde les
+artefacts 1.0.0 et des APK Android.
 
 ## Comment vérifier
 

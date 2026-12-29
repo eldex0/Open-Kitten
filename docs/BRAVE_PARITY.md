@@ -1,6 +1,6 @@
 # Open Kitten and Brave: honest feature parity
 
-Open Kitten 2.0 is an independent Rust browser shell around the Microsoft Edge
+Open Kitten 1.0 is an independent Rust browser shell around the Microsoft Edge
 WebView2 engine. It borrows Brave's *interface ideas* — tab strip, shields
 button with a counter, bookmarks bar, private windows — and deliberately leaves
 out everything that phones home.
@@ -33,7 +33,7 @@ out everything that phones home.
 - Zoom 25–500 % (`Ctrl +`, `Ctrl -`, `Ctrl 0`), print (`Ctrl+P`), dev tools
   (F12), maximise (F11)
 - Private windows (`Ctrl+N` or the menu) that never persist anything
-- Ten languages for the built-in pages, French/English chrome, full settings page
+- Twenty languages for the built-in pages and the chrome, full settings page
 - Kitten Safe View: off-thread fetch, static-HTML rewrite, JavaScript disabled
 - Local JSON persistence per profile, full session restore, no telemetry
 
@@ -51,8 +51,8 @@ out everything that phones home.
 
 ## Not implemented yet (don't claim it)
 
-- Tab drag-reordering, tab groups, vertical tabs, tab discard (freeing the
-  renderer of a background tab to save memory).
+- Tab groups, vertical tabs, tab discard (freeing the renderer of a
+  background tab to save memory).
 - Downloads resume/pause UI.
 - Automatic HTTPS upgrades beyond typing a bare host.
 - Built-in ad-block filter lists (only the fixed tracker-host list is filtered).

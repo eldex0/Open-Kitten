@@ -24,8 +24,11 @@ Open Kitten's native code is Rust:
 | `search.rs` | engine table, local `kitten://search` endpoint, query codecs |
 | `local_search.rs` | inverted index, BM25 ranking, page-text ingestion |
 | `store.rs`, `prefs.rs`, `session.rs`, `history.rs`, `profile.rs` | persistence |
-| `localization.rs` | ten languages for the built-in pages and the chrome |
+| `localization.rs` | twenty languages for the built-in pages and the chrome |
 | `accounts.rs` | local accounts: names, active folder, creation, switching, limits |
+| `permissions.rs` | per-site permission memory and revocation |
+| `trusted_page.rs` | nonce that authenticates messages from internal pages |
+| `presenter.rs` | Kitten Engine canvas to Win32 DIB conversion |
 | `reader.rs`, `safe_view.rs` | sanitized reader output |
 | `url_input.rs`, `tab.rs` | address resolution, per-tab history helper |
 

@@ -1,6 +1,6 @@
-# Kitten Engine 2.0 contract
+# Kitten Engine 1.0 contract
 
-Kitten Engine 2.0 has one rendering path and one reduced reading path.
+Kitten Engine 1.0 has one rendering path and one reduced reading path.
 
 ## Modern Web mode (default)
 

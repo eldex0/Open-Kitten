@@ -4,6 +4,8 @@ For regular Windows use, download the [Windows installer or portable ZIP](https:
 Extract the entire portable ZIP before opening `OpenKitten.exe`. The app needs the Microsoft Edge WebView2
 Evergreen Runtime. Close Open Kitten before installing over an existing copy.
 
+An [Android preview](android/README.md) is available as a separate build.
+
 Open Kitten is a private, Rust-native web browser for Windows. The browser you
 ship is `native/rust/kitten-shell`: a Win32 window hosting Microsoft Edge
 WebView2 for page rendering, with the whole browser shell — tabs, toolbar,
@@ -157,9 +159,13 @@ native/rust/kitten-shell/src/
     search.rs          engine table, local Kitten Search endpoint, query codecs
     local_search.rs    inverted index, BM25 ranking, page-text ingestion
     store.rs, prefs.rs, session.rs, history.rs, profile.rs, localization.rs
+    accounts.rs        local accounts: names, active folder, switching
+    permissions.rs     per-site permission memory
+    trusted_page.rs    nonce that authenticates internal-page messages
+    presenter.rs       Kitten Engine canvas to Win32 DIB
 native/rust/kitten-engine/     HTML parser, CSS, layout, URL policy, PNG output
 native/rust/security_core/     tracker host/parameter filtering
-kitten-search/, kitten-search-rs/  optional search index service and its Rust port
+kitten-search-rs/              standalone search index crate (own workspace)
 packaging/                     Windows installer and portable ZIP build script
 ```
 

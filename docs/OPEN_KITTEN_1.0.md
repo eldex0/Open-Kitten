@@ -1,6 +1,6 @@
-# Open Kitten 2.0 release definition
+# Open Kitten 1.0 release definition
 
-Open Kitten 2.0 is a Rust-native browser for Windows:
+Open Kitten 1.0 is a Rust-native browser for Windows:
 
 1. **`kitten-shell`** owns the browser: Win32 window, one HTML chrome strip plus
    one WebView2 renderer per tab (own controller, child window and JavaScript
@@ -20,22 +20,22 @@ Open Kitten 2.0 is a Rust-native browser for Windows:
 
 The portable ZIP contains `OpenKitten.exe` and `WebView2Loader.dll`. User
 profiles, caches and sessions are created on first launch under
-`%LOCALAPPDATA%\Open Kitten\Default`. Quand ce dossier n'est pas inscriptible,
-le shell se replie sur `%APPDATA%`, puis sur `Open Kitten Data` à côté de
-l'exécutable, et indique le dossier retenu sur stderr : WebView2 refuse de
-démarrer avec un profil en lecture seule (`E_UNEXPECTED`).
+`%LOCALAPPDATA%\Open Kitten\Default`. When that folder is not writable, the
+shell falls back to `%APPDATA%`, then to `Open Kitten Data` next to the
+executable, and reports the folder it kept on stderr: WebView2 refuses to start
+with a read-only profile (`E_UNEXPECTED`).
 
 No telemetry, no analytics, no remote account and no remote sync exist in this
 codebase: accounts are local profile folders listed in `accounts.json`, and
 switching one only restarts the shell on the other folder. The search endpoint and the tracker lists are the only built-in
 destinations, both documented in settings and on `kitten://privacy`.
 
-## Scope of 2.0
+## Scope of 1.0
 
 Shipped: tabs with pinning, address/search bar, back/forward/reload/home, shields
 with a per-tab counter, find in page, bookmarks with bar and import, searchable
 history, session restore, private windows, downloads list, zoom, print, dev
-tools, ten languages for the pages and the chrome, a language picker on the new
+tools, twenty languages for the pages and the chrome, a language picker on the new
 tab, a default zoom, local accounts with creation/switching/deletion, off-thread
 Safe View with JavaScript disabled, and a full settings page.
 
@@ -43,5 +43,5 @@ Each tab keeps its own renderer, so tab switching preserves scroll position,
 form state and back/forward history; memory grows with open tabs, and tab
 suspension is a future step.
 
-Explicitly out of scope for 2.0: hosted services (Rewards, VPN, Talk), extension
+Explicitly out of scope for 1.0: hosted services (Rewards, VPN, Talk), extension
 management UI, sync, updater, and tab groups/vertical tabs.

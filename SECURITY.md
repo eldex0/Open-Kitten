@@ -1,27 +1,21 @@
-# Security policy
+# Security Policy
 
-Open Kitten 2.0 has two security domains. Modern Web mode runs active content in
-the installed WebView2 Chromium runtime and its multiprocess sandbox. Kitten
-Safe View accepts only HTTP and HTTPS navigation, rejects unsafe URLs, limits
-documents to 5 MiB and does not execute remote JavaScript or WebAssembly.
+Open Kitten is a Rust-based browser for Windows. Standard browsing uses the
+Microsoft Edge WebView2 Evergreen Runtime and its Chromium sandbox. Keep Windows
+and the WebView2 runtime up to date to receive their security fixes.
 
-The Rust `kitten-security-core` library removes common tracking parameters and
-recognizes known tracking hosts. It is linked directly as a Rust library
-(rlib): there is no C bridge and nothing is loaded at runtime, so the tracking
-protection cannot be missing or partially installed. The `extern "C"` exports it
-still exposes exist only for the legacy C++/Qt reference shell.
+Kitten Safe View is a reduced reading mode. It accepts HTTP and HTTPS, limits
+page downloads to 5 MiB, and renders pages with remote scripts disabled. Its
+networking, parsing and rendering run inside the Open Kitten process. Tracking
+protection blocks known tracker hosts and removes common tracking parameters.
 
-## Important limits
+## Reporting a Vulnerability
 
-Kitten Safe View parsing, networking, layout and painting run inside the browser
-process and are not a Chromium security boundary. Modern Web mode depends on the
-security updates of the evergreen WebView2 Runtime. TLS and certificate handling
-come from Chromium in Modern mode and from `ureq` over the Windows schannel
-stack in Safe View (the Rust shell does not use Qt anywhere).
+If you find a potential security issue, [open a GitHub issue](https://github.com/eldex0/Open-Kitten/issues/new)
+with a brief, non-sensitive description and ask for a private reporting channel.
+Share the technical details privately once a maintainer provides that channel.
 
-## Reporting
-
-Do not publish exploit details before maintainers have had a reasonable chance
-to respond. Include the Open Kitten version, Windows version, target URL or a
-minimal local reproduction, and whether Kitten Security Core was active. Never
-attach private profiles, cookies or browsing history.
+Include the Open Kitten version, Windows version, affected feature, observed
+behavior, expected behavior, and steps to reproduce the issue with test data.
+Keep exploit details, credentials, cookies, browser profiles, and browsing
+history out of the public issue.

@@ -7,7 +7,7 @@ qui reste et comment vérifier. Il ne remplace ni `README.md` (usage) ni
 ## En un regard
 
 La version Windows 1.0.0 est disponible en ZIP portable et en installateur.
-Validation locale sur Windows x64 : 200 tests Rust, 9 tests de recherche, 18
+Validation locale sur Windows x64 : 202 tests Rust, 9 tests de recherche, 18
 contrôles intégrés. Le cycle d'installation, de réinstallation et de
 désinstallation a été testé par l'agent précédent, pas relancé ici.
 
@@ -34,6 +34,11 @@ désinstallation a été testé par l'agent précédent, pas relancé ici.
   coupe ou rallume le bouclier pour le site affiché (`shields.json`) ; le menu
   bloque les scripts pour le site courant ; compteur par onglet ; paramètres
   `utm_*` retirés, redirections HTTPS→HTTP refusées.
+- HTTPS-Only (modèle Brave, actif par défaut) : les navigations HTTP sont
+  mises à niveau en HTTPS (adresse tapée, clic de lien, redirection non
+  concernée) ; si le chargement HTTPS échoue, une page d’avertissement propose
+  de continuer en HTTP pour cet hôte pendant la session ; réglage
+  `kitten://toggle/https`.
 - Lecture isolée (`Ctrl+E`) : `kitten-engine` analyse le document, le nettoie et
   `reader_html` ne ré-émet que du balisage sûr.
 - Barre de titre maison : `WS_CAPTION` retiré, `WS_THICKFRAME` gardé
@@ -87,7 +92,7 @@ allocation `Canvas` non bornée.
 
 | Commande | Résultat |
 |---|---|
-| `cargo test --workspace` | 200 tests, 0 échec (28 moteur, 10 sécurité, 5 installeur, 157 shell) |
+| `cargo test --workspace` | 202 tests, 0 échec (28 moteur, 10 sécurité, 5 installeur, 159 shell) |
 | `cargo test --manifest-path kitten-search-rs/Cargo.toml` | 9 tests, 0 échec |
 | `cargo build --release --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten` | OK, `open-kitten.exe` 2,4 Mo |
 | `open-kitten.exe --self-test` | `18 of 18 checks passed`, exit 0, WebView2 158.0.4370.45 |
@@ -100,8 +105,8 @@ réelle.
 
 ## Ce qui reste
 
-Prochaine étape du modèle Brave : HTTPS-Only, puis groupes d’onglets, onglets
-verticaux et mise en veille, puis pause/reprise des téléchargements.
+Prochaine étape du modèle Brave : groupes d’onglets, onglets verticaux et mise
+en veille, puis pause/reprise des téléchargements.
 
 ### 1. Brancher le moteur dans les onglets — le vrai travail
 

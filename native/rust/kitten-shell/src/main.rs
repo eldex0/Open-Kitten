@@ -12,7 +12,7 @@ mod safeview_async;
 mod trusted_page;
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -22,12 +22,12 @@ use kitten_security_core::bundled_shields;
 use kitten_shell::{
     accounts_page, bookmarks_page, chrome, clean_url, downloads, error_page,
     evaluate_navigation_with, evaluate_resource_with, extract_urls, history_page, home_page,
-    human_size, import_bookmarks, language_code, language_from_code, local_search::Index,
-    merge_bookmarks, normalized_search_engine, normalized_zoom, permissions_page, privacy_page,
-    resolve_input, search_engine_name, search_page, search_url, selfcheck, settings_page,
-    shields::host_of as site_host, tabs_page, ui_text, Accounts, DownloadRow, History,
-    NavigationDecision, Permissions, Preferences, SavedDownload, Session, SessionTab,
-    ShieldSettings, Store, UiLanguage,
+    https_warning_page, human_size, import_bookmarks, language_code, language_from_code,
+    local_search::Index, merge_bookmarks, normalized_search_engine, normalized_zoom,
+    permissions_page, privacy_page, resolve_input, search_engine_name, search_page, search_url,
+    selfcheck, settings_page, shields::host_of as site_host, tabs_page, ui_text, upgrade_to_https,
+    Accounts, DownloadRow, History, NavigationDecision, Permissions, Preferences, SavedDownload,
+    Session, SessionTab, ShieldSettings, Store, UiLanguage,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -49,6 +49,11 @@ enum BrowserAction {
     Menu(MenuCommand),
     Local { tab_id: usize, source: String, message: serde_json::Value },
     OpenTab(String),
+    /// Navigate a tab to a target computed outside a WebView2 callback
+    /// (HTTPS upgrade of a link click).
+    Navigate(usize, String),
+    /// Show the HTTPS-Only warning after a failed secure load.
+    HttpsWarning(usize, String),
     ReopenTab,
     CloseTab,
     CycleTab(bool),
@@ -141,6 +146,10 @@ struct App {
     /// Per-site shield overrides (Brave model): shields off or scripts blocked
     /// for one site, remembered across restarts.
     site_shields: Rc<RefCell<ShieldSettings>>,
+    /// HTTPS-Only: plain HTTP navigations are upgraded to HTTPS first.
+    https_only: Rc<Cell<bool>>,
+    /// Hosts the user allowed over plain HTTP for this session.
+    http_exempt: Rc<RefCell<BTreeSet<String>>>,
     safe_view: Rc<Cell<bool>>,
     restore_session: Rc<Cell<bool>>,
     bookmarks_bar: Rc<Cell<bool>>,
@@ -1107,6 +1116,7 @@ impl App {
             &self.engine.borrow(),
             self.safe_view.get(),
             self.protection.get(),
+            self.https_only.get(),
             self.restore_session.get(),
             self.bookmarks_bar.get(),
             self.autosave.get(),
@@ -1690,6 +1700,8 @@ impl App {
                 self.protection.set(defaults.strict_tracking);
                 *self.site_shields.borrow_mut() = ShieldSettings::default();
                 self.save_shields();
+                self.https_only.set(defaults.https_only);
+                self.http_exempt.borrow_mut().clear();
                 self.restore_session.set(defaults.restore_session);
                 self.bookmarks_bar.set(defaults.show_bookmarks_bar);
                 self.autosave.set(defaults.password_autosave);
@@ -1702,6 +1714,20 @@ impl App {
                 self.refresh_chrome();
             }
             self.show_settings();
+            return true;
+        }
+        if lower.starts_with("kitten://allowhttp/") {
+            // The HTTPS-Only warning page asks to continue over plain HTTP for
+            // this host during the session; the URL itself travelled encoded.
+            let encoded = &page["kitten://allowhttp/".len()..];
+            let target = kitten_shell::percent_decode(encoded);
+            if target.starts_with("http://") {
+                if let Some(host) = site_host(&target) {
+                    stage(&format!("http allowed for {host} (this session)"));
+                    self.http_exempt.borrow_mut().insert(host);
+                }
+                self.navigate(&target);
+            }
             return true;
         }
         if lower == "kitten://downloads/clear" {
@@ -1805,6 +1831,7 @@ impl App {
             match key {
                 "safeview" => self.safe_view.set(!self.safe_view.get()),
                 "strict" => self.protection.set(!self.protection.get()),
+                "https" => self.https_only.set(!self.https_only.get()),
                 "restore" => self.restore_session.set(!self.restore_session.get()),
                 "bookmarks" => {
                     self.bookmarks_bar.set(!self.bookmarks_bar.get());
@@ -1848,6 +1875,8 @@ impl App {
         } else {
             target.to_owned()
         };
+        // HTTPS-Only upgrades a typed or navigated HTTP address before it loads.
+        let target = self.upgraded_target(&target).unwrap_or(target);
         let tab_id = self.active_tab_id();
         if !self.ensure_view(tab_id) {
             return;
@@ -2331,6 +2360,7 @@ impl App {
         prefs.search_engine = self.engine.borrow().clone();
         prefs.prefer_safe_view = self.safe_view.get();
         prefs.strict_tracking = self.protection.get();
+        prefs.https_only = self.https_only.get();
         prefs.restore_session = self.restore_session.get();
         prefs.show_bookmarks_bar = self.bookmarks_bar.get();
         prefs.password_autosave = self.autosave.get();
@@ -2450,6 +2480,22 @@ impl App {
         if !self.private {
             let _ = self.store.save_shields(&self.site_shields.borrow());
         }
+    }
+
+    /// HTTPS-Only: the HTTPS address to load instead of this plain HTTP one.
+    /// `None` when the mode is off, the URL is already secure, or the user
+    /// allowed this host over HTTP for the session.
+    fn upgraded_target(&self, url: &str) -> Option<String> {
+        if !self.https_only.get() {
+            return None;
+        }
+        let upgraded = upgrade_to_https(url)?;
+        if let Some(host) = site_host(&upgraded) {
+            if self.http_exempt.borrow().contains(&host) {
+                return None;
+            }
+        }
+        Some(upgraded)
     }
 
     /// The shield button: on a web page it flips shields for that site only
@@ -2988,6 +3034,15 @@ fn install_tab_handlers(
                 {
                     return;
                 }
+                if !args.is_redirected() {
+                    if let Some(upgraded) = app.upgraded_target(&target) {
+                        // HTTPS-Only: cancel the plain HTTP load and re-issue it
+                        // over HTTPS once this callback has returned.
+                        let _ = args.set_cancel(true);
+                        app.enqueue(BrowserAction::Navigate(tab_id, upgraded));
+                        return;
+                    }
+                }
                 let current = app.tab(tab_id).map(|tab| tab.url).unwrap_or_default();
                 let shields_on = app.shields_for_url(&target);
                 match evaluate_navigation_with(
@@ -3367,6 +3422,15 @@ fn install_tab_handlers(
                         let _ = renderer.execute_script(&script, |_| {});
                     }
                 }
+            }
+            if !args.is_success()
+                && app.https_only.get()
+                && url.starts_with("https://")
+                && !app.safe_view.get()
+            {
+                // HTTPS-Only: the secure load failed; offer the plain HTTP
+                // fallback (this session only) on a warning page.
+                app.enqueue(BrowserAction::HttpsWarning(tab_id, url.clone()));
             }
             if app.private || !url.starts_with("http") {
                 return;
@@ -3821,6 +3885,8 @@ fn main() -> windows_webview::Result<()> {
         url: Rc::new(RefCell::new(first_url)),
         title: Rc::new(RefCell::new("Open Kitten".to_owned())),
         protection: Rc::new(Cell::new(prefs.strict_tracking)),
+        https_only: Rc::new(Cell::new(prefs.https_only)),
+        http_exempt: Rc::new(RefCell::new(BTreeSet::new())),
         site_shields: Rc::new(RefCell::new(if private {
             ShieldSettings::default()
         } else {
@@ -3899,6 +3965,17 @@ fn main() -> windows_webview::Result<()> {
                     app.local_message(tab_id, &source, &message);
                 }
                 BrowserAction::OpenTab(target) => app.open_tab(&target),
+                BrowserAction::Navigate(tab_id, target) => {
+                    if tab_id == app.active_tab_id() {
+                        app.navigate(&target);
+                    }
+                }
+                BrowserAction::HttpsWarning(tab_id, url) => {
+                    if tab_id == app.active_tab_id() {
+                        let html = https_warning_page(app.language.get(), &url);
+                        app.show("kitten://https-warning", &html);
+                    }
+                }
                 BrowserAction::ReopenTab => app.reopen_closed_tab(),
                 BrowserAction::CloseTab => app.close_tab(app.active_index()),
                 BrowserAction::CycleTab(true) => app.previous_tab(),

@@ -448,6 +448,49 @@ pub fn privacy_page(language: UiLanguage) -> String {
     )
 }
 
+/// Builds the HTTPS-Only warning page: the HTTPS load failed, and the user may
+/// continue to the plain HTTP version for this session.
+pub fn https_warning_page(language: UiLanguage, https_url: &str) -> String {
+    let title = ui_text(language, "Connexion HTTPS impossible", "HTTPS connection failed");
+    let lead = ui_text(
+        language,
+        "Le mode HTTPS-Only a remplacé l’adresse HTTP par HTTPS, mais le site n’a pas répondu en HTTPS.",
+        "HTTPS-Only replaced the HTTP address with HTTPS, but the site did not answer over HTTPS.",
+    );
+    let detail = ui_text(
+        language,
+        "Vous pouvez réessayer, ou continuer vers la version HTTP non chiffrée pour cette session seulement.",
+        "You can try again, or continue to the unencrypted HTTP version for this session only.",
+    );
+    let insecure = https_url
+        .strip_prefix("https://")
+        .map_or_else(|| https_url.to_owned(), |rest| format!("http://{rest}"));
+    let continue_url = format!(
+        "kitten://allowhttp/{}",
+        crate::search::percent_encode(&insecure)
+    );
+    let actions = format!(
+        "<a class='opt on' href='{}'>{}</a><a class='opt' href='{}'>{}</a><a class='opt' href='kitten://home'>{}</a>",
+        escape(&continue_url),
+        escape(&ui_text(language, "Continuer vers HTTP", "Continue to HTTP")),
+        escape(https_url),
+        escape(&ui_text(language, "Réessayer en HTTPS", "Try HTTPS again")),
+        escape(&ui_text(language, "Retour à l’accueil", "Back to home")),
+    );
+    template(
+        r#"<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%TITLE%</title><style>%STYLE%</style></head>
+<body><main class="wrap"><a class="back" href="kitten://home">← Open Kitten</a><h1>%TITLE%</h1><p class="lead">%LEAD%</p><section class="card"><p>%DETAIL%</p><p><code>%URL%</code></p><p class="actions">%ACTIONS%</p></section></main></body></html>"#,
+        &[
+            ("%TITLE%", escape(&title)),
+            ("%LEAD%", escape(&lead)),
+            ("%DETAIL%", escape(&detail)),
+            ("%URL%", escape(https_url)),
+            ("%ACTIONS%", actions),
+            ("%STYLE%", PAGE_STYLE.to_owned()),
+        ],
+    )
+}
+
 /// Builds a complete error document.
 pub fn error_page(language: UiLanguage, message: &str, url: &str) -> String {
     let title = ui_text(language, "Page indisponible", "Page unavailable");
@@ -487,6 +530,7 @@ pub fn settings_page(
     search_engine: &str,
     prefer_safe_view: bool,
     strict_tracking: bool,
+    https_only: bool,
     restore_session: bool,
     show_bookmarks_bar: bool,
     password_autosave: bool,
@@ -534,7 +578,7 @@ pub fn settings_page(
         )
     };
     let toggles = format!(
-        "{}<br>{}<br>{}<br>{}<br>{}",
+        "{}<br>{}<br>{}<br>{}<br>{}<br>{}",
         toggle(
             "safeview",
             "Mode lecture isolée (Safe View) par défaut",
@@ -546,6 +590,12 @@ pub fn settings_page(
             "Bouclier actif sur tous les sites",
             "Shields on for every site",
             strict_tracking
+        ),
+        toggle(
+            "https",
+            "Forcer HTTPS (HTTPS-Only)",
+            "Force HTTPS (HTTPS-Only)",
+            https_only
         ),
         toggle(
             "restore",
@@ -1470,6 +1520,7 @@ mod tests {
             true,
             true,
             true,
+            true,
             "Principal",
             1.0,
             "C:\\Users\\me\\AppData\\Local\\Open Kitten\\Default",
@@ -1579,6 +1630,19 @@ mod tests {
     }
 
     #[test]
+    fn https_warning_page_offers_the_plain_http_fallback_for_this_session() {
+        let page = https_warning_page(UiLanguage::English, "https://old.example/page?q=1");
+        assert!(page.contains("HTTPS connection failed"));
+        assert!(
+            page.contains("kitten://allowhttp/http%3A%2F%2Fold.example%2Fpage%3Fq%3D1"),
+            "HTTP fallback link is percent-encoded"
+        );
+        assert!(page.contains("href='https://old.example/page?q=1'"));
+        let french = https_warning_page(UiLanguage::French, "https://old.example/");
+        assert!(french.contains("Continuer vers HTTP"));
+    }
+
+    #[test]
     fn error_page_is_a_complete_document() {
         let page = error_page(UiLanguage::French, "bloqué", "https://x.example/");
         assert!(page.starts_with("<!doctype html>"));
@@ -1596,6 +1660,7 @@ mod tests {
             true,
             true,
             true,
+            true,
             "Principal",
             1.0,
             "C:\\Users\\me\\AppData\\Local\\Open Kitten\\Default",
@@ -1608,6 +1673,7 @@ mod tests {
             "kitten://search/brave",
             "kitten://toggle/safeview",
             "kitten://toggle/strict",
+            "kitten://toggle/https",
             "kitten://toggle/restore",
             "kitten://toggle/bookmarks",
             "kitten://toggle/autosave",

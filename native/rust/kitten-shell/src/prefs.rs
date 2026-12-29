@@ -14,8 +14,10 @@ pub struct Preferences {
     pub prefer_safe_view: bool,
     /// WebView2 password autosave.
     pub password_autosave: bool,
-    /// Shields: block known tracking hosts and refuse HTTPS downgrades.
+    /// Shields: block known tracking hosts, ads and refuse HTTPS downgrades.
     pub strict_tracking: bool,
+    /// HTTPS-Only: plain HTTP navigations are upgraded to HTTPS first.
+    pub https_only: bool,
     /// Restore every tab of the previous session on startup.
     pub restore_session: bool,
     /// Show the bookmarks bar under the toolbar.
@@ -43,6 +45,7 @@ impl Default for Preferences {
             prefer_safe_view: false,
             password_autosave: true,
             strict_tracking: true,
+            https_only: true,
             restore_session: true,
             show_bookmarks_bar: true,
             default_zoom: 1.0,
@@ -60,6 +63,7 @@ mod tests {
         assert_eq!(preferences.language, "fr");
         assert_eq!(preferences.search_engine, "kitten");
         assert!(preferences.strict_tracking);
+        assert!(preferences.https_only, "HTTPS-Only is on by default");
         assert!(preferences.restore_session);
         assert!(preferences.show_bookmarks_bar);
         assert!(preferences.password_autosave);
@@ -80,6 +84,7 @@ mod tests {
     fn missing_fields_fall_back_to_defaults() {
         let preferences: Preferences = serde_json::from_str(r#"{"strictTracking":false}"#).unwrap();
         assert!(!preferences.strict_tracking);
+        assert!(preferences.https_only, "older profiles get HTTPS-Only");
         assert_eq!(preferences.search_engine, "kitten");
         assert_eq!(preferences.default_zoom, 1.0, "new fields default");
 

@@ -44,14 +44,14 @@ pub use local_search::{
 pub use localization::{language_code, language_from_code, language_name, ui_text, UiLanguage};
 pub use net::{fetch_safe_view, resolve_redirect_target};
 pub use pages::{
-    accounts_page, bookmarks_page, error_page, history_page, home_page, index_page,
-    permissions_page, privacy_page, search_page, settings_page, tabs_page,
+    accounts_page, bookmarks_page, error_page, history_page, home_page, https_warning_page,
+    index_page, permissions_page, privacy_page, search_page, settings_page, tabs_page,
 };
 pub use permissions::{PermissionEntry, Permissions};
 pub use presenter::{bitmap_info_header, to_bgra_top_down, to_dib_bottom_up};
 pub use policy::{
     evaluate_navigation, evaluate_navigation_with, evaluate_resource, evaluate_resource_with,
-    resource_kind, NavigationDecision,
+    resource_kind, upgrade_to_https, NavigationDecision,
 };
 pub use prefs::{normalized_zoom, Preferences, ZOOM_CHOICES};
 pub use profile::{

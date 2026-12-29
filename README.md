@@ -60,6 +60,10 @@ Behaviour:
   HTTPS to HTTP redirects are refused. Twenty languages cover the built-in pages and the
   chrome (toolbar, menu, find bar), picked on the new tab or in settings; a
   string a catalogue does not translate falls back to English.
+- **HTTPS-Only** is on by default: typed addresses, link clicks and
+  navigations over plain HTTP are upgraded to HTTPS first. When the secure
+  load fails, a warning page offers to continue to the unencrypted HTTP
+  version for that host during the session only. The switch sits in Settings.
 - **Local accounts**: each account owns a profile folder (`accounts.json` at the
   data root records names and which one is active) holding its own history,
   bookmarks, session, preferences and search index. Create, open or delete them

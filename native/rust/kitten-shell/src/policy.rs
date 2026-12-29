@@ -68,6 +68,13 @@ pub fn evaluate_navigation_with(
     NavigationDecision::Allow
 }
 
+/// The HTTPS address to use instead of this plain HTTP one, or `None` when the
+/// URL is already secure or not HTTP.
+pub fn upgrade_to_https(url: &str) -> Option<String> {
+    url.strip_prefix("http://")
+        .map(|rest| format!("https://{rest}"))
+}
+
 /// Guesses the resource type from the URL path, since WebView2 does not expose
 /// the fetch destination to the resource filter.
 pub fn resource_kind(target: &str) -> ResourceKind {
@@ -210,6 +217,17 @@ mod tests {
             "https://other.example/",
             true
         ));
+    }
+
+    #[test]
+    fn plain_http_is_upgraded_and_secure_urls_are_left_alone() {
+        assert_eq!(
+            upgrade_to_https("http://example.org/a?b=1"),
+            Some("https://example.org/a?b=1".to_owned())
+        );
+        assert_eq!(upgrade_to_https("https://example.org/"), None);
+        assert_eq!(upgrade_to_https("kitten://home"), None);
+        assert_eq!(upgrade_to_https("http://"), Some("https://".to_owned()));
     }
 
     #[test]

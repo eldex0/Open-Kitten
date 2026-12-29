@@ -107,6 +107,7 @@ fn the_settings_page_renders_with_the_kitten_engine() {
         true,
         true,
         true,
+        true,
         false,
         "Default",
         1.0,

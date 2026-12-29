@@ -34,8 +34,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, MoveWindow, ShowWindow, SW_HIDE, SW_SHOW,
 };
 use windows_webview::{
-    AcceleratorKeyPressedArgs, Color, Controller, ControllerOptions, DownloadOperation,
-    DownloadStartingArgs, Environment, EnvironmentOptions, EventRegistration, KeyEventKind,
+    AcceleratorKeyPressedArgs, Color, Controller, ControllerOptions, DownloadInterruptReason,
+    DownloadOperation, DownloadStartingArgs, DownloadState, Environment, EnvironmentOptions,
+    EventRegistration, KeyEventKind,
     NavigationStartingArgs, NewWindowRequestedArgs, PermissionKind, PermissionRequestedArgs,
     PermissionState, ProcessFailedKind, WebMessageReceivedArgs, WebResourceRequest,
     WebResourceResponse, WebView,
@@ -406,6 +407,19 @@ fn local_search_query(page: &str) -> Option<String> {
         }
     }
     Some(String::new())
+}
+
+/// WebView2 download state name, with a paused download reported as paused
+/// rather than as a generic interruption.
+fn live_download_state(operation: &DownloadOperation) -> &'static str {
+    match operation.state() {
+        DownloadState::InProgress => "InProgress",
+        DownloadState::Completed => "Completed",
+        DownloadState::Interrupted => match operation.interrupt_reason() {
+            DownloadInterruptReason::UserPaused => "Paused",
+            _ => "Interrupted",
+        },
+    }
 }
 
 /// File name shown for a download path.
@@ -1489,7 +1503,7 @@ impl App {
                 let total = item.operation.total_bytes_to_receive();
                 let label = downloads::download_state_label(
                     self.language.get(),
-                    &format!("{:?}", item.operation.state()),
+                    live_download_state(&item.operation),
                 );
                 let state = if total > 0 {
                     format!("{} / {} · {label}", human_size(received), human_size(total))
@@ -1500,6 +1514,9 @@ impl App {
                     name: download_name(&item.path),
                     url: item.url.clone(),
                     state,
+                    can_pause: item.operation.state() == DownloadState::InProgress,
+                    can_resume: item.operation.state() == DownloadState::Interrupted
+                        && item.operation.can_resume(),
                 }
             })
             .collect();
@@ -1518,6 +1535,8 @@ impl App {
                 name: download_name(&saved.path),
                 url: saved.url.clone(),
                 state: downloads::download_state_label(self.language.get(), &saved.state),
+                can_pause: false,
+                can_resume: false,
             });
         }
         rows
@@ -1569,7 +1588,7 @@ impl App {
     fn completed_download_path(&self, position: usize) -> Option<String> {
         let path = self.download_paths().get(position)?.clone();
         let completed = self.downloads.borrow().iter().find(|item| item.path == path)
-            .map(|item| item.operation.state() == windows_webview::DownloadState::Completed)
+            .map(|item| item.operation.state() == DownloadState::Completed)
             .unwrap_or_else(|| self.saved_downloads.borrow().iter()
                 .any(|item| item.path == path && item.state.eq_ignore_ascii_case("completed")));
         let file = Path::new(&path);
@@ -1810,6 +1829,33 @@ impl App {
                 }
                 self.navigate(&target);
             }
+            return true;
+        }
+        if let Some(position) = lower.strip_prefix("kitten://downloads/pause/") {
+            if let Ok(position) = position.parse::<usize>() {
+                // Live downloads come first in the row list.
+                if let Some(item) = self.downloads.borrow().get(position) {
+                    match item.operation.pause() {
+                        Ok(()) => stage("download paused"),
+                        Err(error) => stage(&format!("download pause failed: {error:?}")),
+                    }
+                }
+            }
+            self.show_downloads();
+            return true;
+        }
+        if let Some(position) = lower.strip_prefix("kitten://downloads/resume/") {
+            if let Ok(position) = position.parse::<usize>() {
+                if let Some(item) = self.downloads.borrow().get(position) {
+                    if item.operation.can_resume() {
+                        match item.operation.resume() {
+                            Ok(()) => stage("download resumed"),
+                            Err(error) => stage(&format!("download resume failed: {error:?}")),
+                        }
+                    }
+                }
+            }
+            self.show_downloads();
             return true;
         }
         if lower == "kitten://downloads/clear" {

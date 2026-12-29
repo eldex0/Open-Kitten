@@ -151,11 +151,16 @@ pub struct SavedDownload {
     pub state: String,
 }
 
-/// One row of the downloads page: file name, source URL, state label.
+/// One row of the downloads page: file name, source URL, state label and the
+/// controls the live WebView2 download currently accepts.
 pub struct DownloadRow {
     pub name: String,
     pub url: String,
     pub state: String,
+    /// The download is running and can be paused.
+    pub can_pause: bool,
+    /// The download is paused or interrupted and can be resumed.
+    pub can_resume: bool,
 }
 
 /// Builds the `kitten://downloads` page.
@@ -163,10 +168,23 @@ pub fn downloads_page(language: UiLanguage, rows: &[DownloadRow]) -> String {
     let title = ui_text(language, "Téléchargements", "Downloads");
     let mut body = String::new();
     for (position, row) in rows.iter().enumerate() {
+        let mut control = String::new();
+        if row.can_pause {
+            control.push_str(&format!(
+                "<a href='kitten://downloads/pause/{position}'>{}</a>",
+                html_escape(&ui_text(language, "Mettre en pause", "Pause"))
+            ));
+        }
+        if row.can_resume {
+            control.push_str(&format!(
+                "<a href='kitten://downloads/resume/{position}'>{}</a>",
+                html_escape(&ui_text(language, "Reprendre", "Resume"))
+            ));
+        }
         body.push_str(&format!(
             "<div class='row'><div class='head'><span class='name'>{}</span><span class='state'>{}</span></div>\
              <a class='url' href='{}'>{}</a>\
-             <div class='acts'><a href='kitten://downloads/open/{position}'>{open}</a>\
+             <div class='acts'>{control}<a href='kitten://downloads/open/{position}'>{open}</a>\
              <a href='kitten://downloads/reveal/{position}'>{folder}</a></div></div>",
             html_escape(&row.name),
             html_escape(&row.state),
@@ -318,6 +336,8 @@ mod tests {
             name: "archive.zip".to_owned(),
             url: "https://example.org/archive.zip".to_owned(),
             state: "Terminé".to_owned(),
+            can_pause: false,
+            can_resume: false,
         }];
         let page = downloads_page(UiLanguage::French, &rows);
         assert!(page.contains("kitten://downloads/open/0"));
@@ -327,11 +347,59 @@ mod tests {
     }
 
     #[test]
+    fn live_downloads_offer_pause_and_resume_only_when_allowed() {
+        let rows = vec![
+            DownloadRow {
+                name: "big.iso".to_owned(),
+                url: "https://example.org/big.iso".to_owned(),
+                state: "En cours".to_owned(),
+                can_pause: true,
+                can_resume: false,
+            },
+            DownloadRow {
+                name: "paused.iso".to_owned(),
+                url: "https://example.org/paused.iso".to_owned(),
+                state: "En pause".to_owned(),
+                can_pause: false,
+                can_resume: true,
+            },
+            DownloadRow {
+                name: "done.zip".to_owned(),
+                url: "https://example.org/done.zip".to_owned(),
+                state: "Terminé".to_owned(),
+                can_pause: false,
+                can_resume: false,
+            },
+        ];
+        let page = downloads_page(UiLanguage::English, &rows);
+        assert!(page.contains("kitten://downloads/pause/0"));
+        assert!(!page.contains("kitten://downloads/pause/1"));
+        assert!(!page.contains("kitten://downloads/pause/2"));
+        assert!(page.contains("kitten://downloads/resume/1"));
+        assert!(!page.contains("kitten://downloads/resume/0"));
+        assert!(page.contains(">Pause<"));
+        assert!(page.contains(">Resume<"));
+        let french = downloads_page(
+            UiLanguage::French,
+            &[DownloadRow {
+                name: "a".to_owned(),
+                url: "https://example.org/a".to_owned(),
+                state: "En pause".to_owned(),
+                can_pause: false,
+                can_resume: true,
+            }],
+        );
+        assert!(french.contains("Reprendre"));
+    }
+
+    #[test]
     fn page_lists_rows_and_escapes_them() {
         let rows = vec![DownloadRow {
             name: "a<b".to_owned(),
             url: "https://example.org/a".to_owned(),
             state: "Terminé".to_owned(),
+            can_pause: false,
+            can_resume: false,
         }];
         let page = downloads_page(UiLanguage::French, &rows);
         assert!(page.contains("a&lt;b"));

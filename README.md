@@ -77,7 +77,9 @@ Behaviour:
   restored on startup when the option is on. Private windows never save
   history, bookmarks or session.
 - Downloads go to your `Downloads` folder with a collision-free file name and a
-  `kitten://downloads` page showing size and state for the session.
+  `kitten://downloads` page showing size and state for the session. A running
+  download can be paused and resumed from that page (or resumed when the
+  server interrupted it and the download is resumable).
 - Site permissions (camera, microphone, location, notifications, clipboard,
   files) ask with a localized native dialog. The explicit answer is remembered
   per site in the profile and can be revoked on `kitten://permissions`; nothing
@@ -113,8 +115,9 @@ Behaviour:
   auto-update external lists, and procedural (`#?#`) or regex rules are ignored.
 - Kitten Safe View is a reduced reading mode, not a security boundary; see
   `SECURITY.md`.
-- Downloads are listed from `downloads.json` and survive a restart; there is
-  no pause/resume.
+- Downloads are listed from `downloads.json` and survive a restart. Pause and
+  resume work for live downloads only: a download cannot resume after the
+  browser restarts.
 
 ## Build, test and run
 

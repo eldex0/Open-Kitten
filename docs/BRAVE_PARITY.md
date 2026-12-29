@@ -16,7 +16,8 @@ out everything that phones home.
 - Drag-to-reorder tabs, address completions from bookmarks and history, a recent
   pages strip on the new tab page, and per-site permission memory with a
   revocation page (`kitten://permissions`).
-- Downloads survive a restart and can be opened or revealed from the list.
+- Downloads survive a restart and can be opened or revealed from the list;
+  a live download can be paused and resumed (WebView2 pause/resume/can_resume).
 - **Independent renderer per tab**: every tab owns a WebView2 controller, child
   window and JavaScript context, so switching keeps scroll, form state and
   back/forward history. Cost: memory grows with the number of open tabs.
@@ -65,6 +66,5 @@ out everything that phones home.
 
 - Custom tab-group names, rename and group colours beyond the five presets;
   collapse state is session-only and group shortcuts do not exist yet.
-- Downloads resume/pause UI.
 - Downloading or auto-updating filter lists: the bundled list is curated and
   fixed, and procedural (`#?#`) or regex rules are ignored.

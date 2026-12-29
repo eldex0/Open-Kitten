@@ -7,7 +7,7 @@ qui reste et comment vérifier. Il ne remplace ni `README.md` (usage) ni
 ## En un regard
 
 La version Windows 1.0.0 est disponible en ZIP portable et en installateur.
-Validation locale sur Windows x64 : 203 tests Rust, 9 tests de recherche, 18
+Validation locale sur Windows x64 : 204 tests Rust, 9 tests de recherche, 18
 contrôles intégrés. Le cycle d'installation, de réinstallation et de
 désinstallation a été testé par l'agent précédent, pas relancé ici.
 
@@ -45,6 +45,11 @@ désinstallation a été testé par l'agent précédent, pas relancé ici.
   barre latérale gauche de 232 px), mise en veille des onglets (au plus 8
   rendus vivants ; les onglets inactifs non épinglés libèrent leur rendu et
   rechargent à la sélection, aussi via le menu contextuel).
+- Pause/reprise des téléchargements : `kitten://downloads` affiche Pause pour
+  un téléchargement en cours et Reprendre pour un téléchargement en pause ou
+  interrompu (si `can_resume`), via les routes
+  `kitten://downloads/pause/<n>` et `kitten://downloads/resume/<n>` ; l’état
+  « En pause » vient de `DownloadInterruptReason::UserPaused`.
 - Lecture isolée (`Ctrl+E`) : `kitten-engine` analyse le document, le nettoie et
   `reader_html` ne ré-émet que du balisage sûr.
 - Barre de titre maison : `WS_CAPTION` retiré, `WS_THICKFRAME` gardé
@@ -98,7 +103,7 @@ allocation `Canvas` non bornée.
 
 | Commande | Résultat |
 |---|---|
-| `cargo test --workspace` | 203 tests, 0 échec (28 moteur, 10 sécurité, 5 installeur, 160 shell) |
+| `cargo test --workspace` | 204 tests, 0 échec (28 moteur, 10 sécurité, 5 installeur, 161 shell) |
 | `cargo test --manifest-path kitten-search-rs/Cargo.toml` | 9 tests, 0 échec |
 | `cargo build --release --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten` | OK, `open-kitten.exe` 2,4 Mo |
 | `open-kitten.exe --self-test` | `18 of 18 checks passed`, exit 0, WebView2 158.0.4370.45 |
@@ -111,7 +116,10 @@ réelle.
 
 ## Ce qui reste
 
-Prochaine étape du modèle Brave : pause/reprise des téléchargements.
+Le modèle Brave demandé est en place (bouclier par site, HTTPS-Only, groupes
+et onglets verticaux, veille des onglets, pause/reprise). Suite possible :
+téléchargement/mise à jour de listes de filtres, noms de groupes personnalisés,
+anti-empreinte numérique, signature des publications.
 
 ### 1. Brancher le moteur dans les onglets — le vrai travail
 

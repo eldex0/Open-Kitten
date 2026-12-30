@@ -2,7 +2,7 @@
 name = "kitten-search"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "MIT"
 description = "Kitten Search connector contract and response validation, ported to Rust"
 
 [lib]

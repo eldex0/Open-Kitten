@@ -12,7 +12,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin">
   <img src="https://img.shields.io/badge/Android-8.0%2B-green?logo=android&logoColor=white" alt="Android 8.0+">
-  <img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0">
+  <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT">
   <img src="https://img.shields.io/badge/version-1.0.0-violet" alt="Version 1.0.0">
   <img src="https://img.shields.io/badge/tests-22%20passing-brightgreen" alt="Tests">
 </p>
@@ -31,7 +31,7 @@
 | 🧭 Page tools | Find on Page, per-site desktop version, per-site text zoom from 50% to 200% |
 | ⚙️ Settings | HTTPS-Only, search engine, shields, clear cookies and cache, tab options, versions |
 | 🎨 Style | KittenBot Studio / KittenCode palette and Geist type |
-| 📜 License | GNU GPL v3.0 or later |
+| 📜 License | MIT |
 
 > Android 8.0 or later with a current Android System WebView. The Windows browser lives in the repository root.
 
@@ -220,10 +220,10 @@ same key.
 
 ## 📜 License
 
-Open Kitten for Android is distributed under the GNU GPL v3.0 or later.
-Third-party components keep their own licenses; see `THIRD_PARTY_NOTICES.md`
-in the repository root. The Geist fonts are bundled under the SIL Open Font
-License (`app/src/main/assets/licenses/Geist-OFL.txt`).
+Open Kitten for Android is distributed under the MIT License (see `LICENSE`
+in the repository root). Third-party components keep their own licenses; see
+`THIRD_PARTY_NOTICES.md` in the repository root. The Geist fonts are bundled
+under the SIL Open Font License (`app/src/main/assets/licenses/Geist-OFL.txt`).
 
 ---
 

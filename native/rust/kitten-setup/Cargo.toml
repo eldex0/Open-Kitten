@@ -2,7 +2,7 @@
 name = "kitten-setup"
 version = "1.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "MIT"
 description = "Installer for Open Kitten: copies the browser, creates shortcuts and registers an uninstall entry"
 build = "build.rs"
 

@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
   <img src="https://img.shields.io/badge/Windows-10%2F11-blue?logo=windows" alt="Windows">
   <img src="https://img.shields.io/badge/Android-8.0%2B-green?logo=android&logoColor=white" alt="Android">
-  <img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0">
+  <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT">
   <img src="https://img.shields.io/badge/version-1.1.0-violet" alt="Windows version 1.1.0">
   <img src="https://img.shields.io/badge/tests-205%20Rust%20%2B%2022%20Android-brightgreen" alt="Tests">
 </p>
@@ -32,7 +32,7 @@
 | 🔎 Search | Local Kitten Search with a bundled index, 7 online engines to choose |
 | 📖 Reader | Kitten Safe View fetches up to 5 MiB and renders text without scripts |
 | 🧪 Checks | 205 Rust tests, 9 search tests, 22 Android tests, 18 `--self-test` checks |
-| 📜 License | GNU GPL v3.0 or later |
+| 📜 License | MIT |
 
 > The only network traffic is the pages you open and the searches you type. No telemetry, no remote sync, no affiliate code.
 
@@ -246,7 +246,7 @@ has no CI job yet. Design notes live in `docs/` (`BRAVE_PARITY.md`,
 
 ## 📜 License
 
-Open Kitten source is distributed under the GNU GPL v3.0 or later. Third-party
+Open Kitten source is distributed under the MIT License (see `LICENSE`). Third-party
 components keep their own licenses; see `THIRD_PARTY_NOTICES.md`. The Android
 app bundles the Geist font under the SIL Open Font License
 (`android/app/src/main/assets/licenses/Geist-OFL.txt`).

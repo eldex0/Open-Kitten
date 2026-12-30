@@ -145,13 +145,13 @@ Sign-ReleaseFile $setup
 # 7. Release manifest.
 $releaseManifest = Join-Path $releaseDirectory 'SHA256SUMS.txt'
 $releaseFiles = @($portable, $setup)
-$releaseFiles += @(Get-ChildItem -LiteralPath $releaseDirectory -Filter 'OpenKitten-Android-*-signed.apk' -File -ErrorAction SilentlyContinue)
+$releaseFiles += @(Get-ChildItem -LiteralPath $releaseDirectory -Filter 'OpenKitten-Android-*-signed.apk' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 $releaseLines = Get-Item -LiteralPath $releaseFiles |
     Sort-Object Name |
     ForEach-Object {
         $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
         "$hash  $($_.Name)"
     }
-[IO.File]::WriteAllLines($releaseManifest, $releaseLines, [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($releaseManifest, (($releaseLines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
 
 Write-Host "Rust build complete: $output"

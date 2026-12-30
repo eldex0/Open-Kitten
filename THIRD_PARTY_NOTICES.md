@@ -1,6 +1,6 @@
 # Third-party components
 
-Open Kitten source is licensed under GPL-3.0-or-later. Distributed builds also
+Open Kitten source is licensed under the MIT License. Distributed builds also
 contain or use third-party components under their own terms.
 
 - Microsoft Edge WebView2 SDK and Runtime: see `third_party/webview2/LICENSE.txt`

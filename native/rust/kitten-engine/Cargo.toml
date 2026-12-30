@@ -2,7 +2,7 @@
 name = "kitten-engine"
 version = "1.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "MIT"
 description = "Kitten Engine 2.0 safe-view renderer: HTML parser, CSS, layout and URL policy in pure Rust"
 
 [lib]

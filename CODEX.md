@@ -110,6 +110,7 @@ allocation `Canvas` non bornée.
 | `open-kitten.exe --self-test` | `18 of 18 checks passed`, exit 0, WebView2 159.0.4402.78 |
 | `cargo clippy --workspace --all-targets` | 34 avertissements, non bloquants |
 | `kitten-setup.exe --check` | `embedded payload, 2 file(s), 2.7 MiB`, rien écrit |
+| `cargo audit` (`native/rust` et `kitten-search-rs`) | 0 vulnérabilité, 0 avertissement |
 
 Non vérifié ici : l'interface à l'écran (pas de fenêtre observable), les
 smoke tests `--ui-smoke-test` / `--private-smoke-test`, et l'installation

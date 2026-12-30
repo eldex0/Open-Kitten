@@ -15,7 +15,12 @@ use crate::fetch::{
 use crate::safe_view::SafeViewPage;
 use crate::security::clean_url;
 
-const USER_AGENT: &str = "Open-Kitten/1.0 Kitten-Engine/1.0";
+const USER_AGENT: &str = concat!(
+    "Open-Kitten/",
+    env!("CARGO_PKG_VERSION"),
+    " Kitten-Engine/",
+    env!("CARGO_PKG_VERSION")
+);
 const ACCEPT: &str = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1";
 
 fn agent() -> ureq::Agent {

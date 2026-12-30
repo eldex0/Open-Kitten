@@ -85,6 +85,21 @@ struct Tab {
     sleeping: bool,
 }
 
+impl Tab {
+    /// A fresh, ungrouped, awake tab for `url`.
+    fn new(id: usize, url: String) -> Self {
+        Tab {
+            id,
+            url,
+            title: String::new(),
+            pinned: false,
+            blocked: 0,
+            group: String::new(),
+            sleeping: false,
+        }
+    }
+}
+
 /// One per-tab renderer: child window, controller, view and event registrations.
 struct TabView {
     tab_id: usize,
@@ -158,6 +173,9 @@ struct App {
     https_only: Rc<Cell<bool>>,
     /// Hosts the user allowed over plain HTTP for this session.
     http_exempt: Rc<RefCell<BTreeSet<String>>>,
+    /// Hosts whose HTTPS-Only upgrade is in flight: only a failed upgrade
+    /// offers the plain HTTP fallback.
+    https_upgrades: Rc<RefCell<BTreeSet<String>>>,
     /// Vertical tabs: the chrome view becomes a left sidebar.
     vertical_tabs: Rc<Cell<bool>>,
     /// Tab groups collapsed to their chip (session only).
@@ -293,6 +311,21 @@ fn set_view_scripts(view: &WebView, enabled: bool) {
     if let Ok(settings) = view.settings() {
         let _ = settings.set_script_enabled(enabled);
     }
+}
+
+/// Applies the bundled element-hiding rules to a loaded page once.
+fn apply_cosmetic_filters(renderer: &WebView, page_url: &str) {
+    let css = bundled_shields().cosmetic_css(page_url);
+    if css.is_empty() {
+        return;
+    }
+    let Ok(encoded) = serde_json::to_string(&css) else {
+        return;
+    };
+    let script = format!(
+        "(function(){{if(document.getElementById('kitten-shields-css'))return;var s=document.createElement('style');s.id='kitten-shields-css';s.textContent={encoded};(document.head||document.documentElement).appendChild(s);}})()"
+    );
+    let _ = renderer.execute_script(&script, |_| {});
 }
 
 /// `true` when Ctrl is physically down (WebView2 does not report modifiers).
@@ -1075,6 +1108,15 @@ impl App {
         if !self.ensure_view(tab_id) {
             return;
         }
+        // Views stay in least-recently-used order: the active one moves last,
+        // so sleep picks the stalest inactive tab first.
+        {
+            let mut views = self.views.borrow_mut();
+            if let Some(index) = views.iter().position(|view| view.tab_id == tab_id) {
+                let view = views.remove(index);
+                views.push(view);
+            }
+        }
         let (x, y, width, content_height) = self.content_bounds();
         let mut active_view = None;
         {
@@ -1119,56 +1161,45 @@ impl App {
             tab.blocked = 0;
         }
         stage(&format!("tab {tab_id} asleep"));
-        self.push();
     }
 
-    /// Keeps at most [`MAX_LIVE_VIEWS`] renderers alive: the oldest inactive,
-    /// unpinned ones go to sleep so memory follows the tabs in use, not the
-    /// tabs ever opened.
+    /// Keeps at most [`MAX_LIVE_VIEWS`] renderers alive: the first inactive,
+    /// unpinned tabs in least-recently-used order go to sleep, so memory
+    /// follows the tabs in use, not the tabs ever opened.
     fn discard_extra_views(&self, active_id: usize) {
-        let mut candidates: Vec<usize> = self
+        let excess = self.views.borrow().len().saturating_sub(MAX_LIVE_VIEWS);
+        if excess == 0 {
+            return;
+        }
+        let candidates: Vec<usize> = self
             .views
             .borrow()
             .iter()
             .map(|view| view.tab_id)
-            .filter(|id| *id != active_id)
+            .filter(|id| *id != active_id && self.tab(*id).is_some_and(|tab| !tab.pinned))
+            .take(excess)
             .collect();
-        while self.views.borrow().len() > MAX_LIVE_VIEWS {
-            let Some(position) = candidates
-                .iter()
-                .position(|id| self.tab(*id).is_some_and(|tab| !tab.pinned))
-            else {
-                break;
-            };
-            let id = candidates.remove(position);
+        for id in candidates {
             self.discard_tab(id);
         }
     }
 
     fn layout(&self) {
         let (width, height) = self.measured_size();
-        if self.vertical_tabs.get() {
-            let sidebar = chrome::SIDEBAR_WIDTH.min(width);
-            if let Some(hwnd) = self.chrome_hwnd.get() {
-                unsafe {
-                    let _ = MoveWindow(hwnd, 0, 0, sidebar, height, 1);
-                }
-            }
-            if let Some(controller) = self.chrome_controller.borrow().as_ref() {
-                let _ = controller.set_bounds(0, 0, sidebar, height);
-            }
+        let (x, y, content_width, content_height) = self.content_bounds();
+        let (chrome_width, chrome_height) = if self.vertical_tabs.get() {
+            (x, height)
         } else {
-            let chrome_height = self.chrome_height();
-            if let Some(hwnd) = self.chrome_hwnd.get() {
-                unsafe {
-                    let _ = MoveWindow(hwnd, 0, 0, width, chrome_height, 1);
-                }
-            }
-            if let Some(controller) = self.chrome_controller.borrow().as_ref() {
-                let _ = controller.set_bounds(0, 0, width, chrome_height);
+            (width, y)
+        };
+        if let Some(hwnd) = self.chrome_hwnd.get() {
+            unsafe {
+                let _ = MoveWindow(hwnd, 0, 0, chrome_width, chrome_height, 1);
             }
         }
-        let (x, y, content_width, content_height) = self.content_bounds();
+        if let Some(controller) = self.chrome_controller.borrow().as_ref() {
+            let _ = controller.set_bounds(0, 0, chrome_width, chrome_height);
+        }
         for view in self.views.borrow().iter() {
             unsafe {
                 let _ = MoveWindow(view.hwnd, x, y, content_width, content_height, 1);
@@ -1549,7 +1580,7 @@ impl App {
         }
         let mut saved = self.saved_downloads.borrow_mut();
         for item in self.downloads.borrow().iter() {
-            let state = format!("{:?}", item.operation.state());
+            let state = live_download_state(&item.operation).to_owned();
             match saved.iter_mut().find(|entry| entry.path == item.path) {
                 Some(entry) => {
                     entry.url = item.url.clone();
@@ -1801,6 +1832,7 @@ impl App {
                 self.save_shields();
                 self.https_only.set(defaults.https_only);
                 self.http_exempt.borrow_mut().clear();
+                self.https_upgrades.borrow_mut().clear();
                 self.vertical_tabs.set(defaults.vertical_tabs);
                 self.collapsed_groups.borrow_mut().clear();
                 self.restore_session.set(defaults.restore_session);
@@ -1820,9 +1852,11 @@ impl App {
         if lower.starts_with("kitten://allowhttp/") {
             // The HTTPS-Only warning page asks to continue over plain HTTP for
             // this host during the session; the URL itself travelled encoded.
-            let encoded = &page["kitten://allowhttp/".len()..];
-            let target = kitten_shell::percent_decode(encoded);
-            if target.starts_with("http://") {
+            let target = kitten_shell::percent_decode(&page["kitten://allowhttp/".len()..]);
+            let plain_http = target
+                .split_once("://")
+                .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"));
+            if plain_http {
                 if let Some(host) = site_host(&target) {
                     stage(&format!("http allowed for {host} (this session)"));
                     self.http_exempt.borrow_mut().insert(host);
@@ -1831,27 +1865,32 @@ impl App {
             }
             return true;
         }
-        if let Some(position) = lower.strip_prefix("kitten://downloads/pause/") {
+        let pause = lower
+            .strip_prefix("kitten://downloads/pause/")
+            .map(|rest| (rest, true));
+        let resume = lower
+            .strip_prefix("kitten://downloads/resume/")
+            .map(|rest| (rest, false));
+        if let Some((position, pause)) = pause.or(resume) {
+            // Live downloads come first in the row list, so the page position
+            // indexes the session's DownloadItem list directly.
             if let Ok(position) = position.parse::<usize>() {
-                // Live downloads come first in the row list.
-                if let Some(item) = self.downloads.borrow().get(position) {
-                    match item.operation.pause() {
-                        Ok(()) => stage("download paused"),
-                        Err(error) => stage(&format!("download pause failed: {error:?}")),
-                    }
-                }
-            }
-            self.show_downloads();
-            return true;
-        }
-        if let Some(position) = lower.strip_prefix("kitten://downloads/resume/") {
-            if let Ok(position) = position.parse::<usize>() {
-                if let Some(item) = self.downloads.borrow().get(position) {
-                    if item.operation.can_resume() {
-                        match item.operation.resume() {
-                            Ok(()) => stage("download resumed"),
-                            Err(error) => stage(&format!("download resume failed: {error:?}")),
+                let downloads = self.downloads.borrow();
+                if let Some(item) = downloads.get(position) {
+                    let outcome = if pause {
+                        Some(item.operation.pause())
+                    } else if item.operation.can_resume() {
+                        Some(item.operation.resume())
+                    } else {
+                        None
+                    };
+                    let verb = if pause { "paused" } else { "resumed" };
+                    match outcome {
+                        Some(Ok(())) => stage(&format!("download {verb}")),
+                        Some(Err(error)) => {
+                            stage(&format!("download {verb} failed: {error:?}"))
                         }
+                        None => {}
                     }
                 }
             }
@@ -2009,7 +2048,7 @@ impl App {
             target.to_owned()
         };
         // HTTPS-Only upgrades a typed or navigated HTTP address before it loads.
-        let target = self.upgraded_target(&target).unwrap_or(target);
+        let target = self.upgrade_for_load(&target).unwrap_or(target);
         let tab_id = self.active_tab_id();
         if !self.ensure_view(tab_id) {
             return;
@@ -2023,15 +2062,11 @@ impl App {
         self.mark_loaded(tab_id);
         if self.safe_view.get() {
             self.start_safe_view(tab_id, &target);
-        } else if let Some(view) = self.content_view.borrow().as_ref() {
+        } else {
             // A tab that showed a Safe View page keeps scripting off until the
             // next normal navigation re-enables it, unless the site blocks
             // scripts on purpose.
-            set_view_scripts(view, !self.scripts_blocked_for(&target));
-            match view.navigate(&target) {
-                Ok(()) => stage("navigate accepted"),
-                Err(error) => eprintln!("[navigate] {target} failed: {error:?}"),
-            }
+            self.load_web(tab_id, &target);
         }
         self.push();
     }
@@ -2052,15 +2087,7 @@ impl App {
             self.next_id.set(id);
             id
         };
-        self.tabs.borrow_mut().push(Tab {
-            id,
-            url: target.clone(),
-            title: String::new(),
-            pinned: false,
-            blocked: 0,
-            group: String::new(),
-            sleeping: false,
-        });
+        self.tabs.borrow_mut().push(Tab::new(id, target.clone()));
         let index = self.tabs.borrow().len() - 1;
         self.active.set(index);
         *self.url.borrow_mut() = target.clone();
@@ -2094,18 +2121,11 @@ impl App {
             id
         };
         let position = tab.position.min(self.tabs.borrow().len());
-        self.tabs.borrow_mut().insert(
-            position,
-            Tab {
-                id,
-                url: tab.url.clone(),
-                title: tab.title,
-                pinned: tab.pinned,
-                blocked: 0,
-                group: tab.group,
-                sleeping: false,
-            },
-        );
+        let mut restored = Tab::new(id, tab.url.clone());
+        restored.title = tab.title;
+        restored.pinned = tab.pinned;
+        restored.group = tab.group;
+        self.tabs.borrow_mut().insert(position, restored);
         self.active.set(position);
         *self.url.borrow_mut() = tab.url;
         self.activate();
@@ -2122,18 +2142,11 @@ impl App {
             self.next_id.set(id);
             id
         };
-        self.tabs.borrow_mut().insert(
-            index + 1,
-            Tab {
-                id,
-                url: tab.url.clone(),
-                title: tab.title,
-                pinned: tab.pinned,
-                blocked: 0,
-                group: String::new(),
-                sleeping: false,
-            },
-        );
+        let mut copy = Tab::new(id, tab.url.clone());
+        copy.title = tab.title;
+        copy.pinned = tab.pinned;
+        copy.group = tab.group;
+        self.tabs.borrow_mut().insert(index + 1, copy);
         self.active.set(index + 1);
         *self.url.borrow_mut() = tab.url;
         self.activate();
@@ -2222,15 +2235,7 @@ impl App {
                 self.next_id.set(id);
                 id
             };
-            self.tabs.borrow_mut()[0] = Tab {
-                id: new_id,
-                url: "kitten://home".to_owned(),
-                title: String::new(),
-                pinned: false,
-                blocked: 0,
-                group: String::new(),
-                sleeping: false,
-            };
+            self.tabs.borrow_mut()[0] = Tab::new(new_id, "kitten://home".to_owned());
             self.active.set(0);
             *self.url.borrow_mut() = "kitten://home".to_owned();
             self.activate();
@@ -2625,6 +2630,19 @@ impl App {
         }
     }
 
+    /// Loads a web address into one tab's renderer, with the site's script
+    /// rule applied. Does nothing when that tab has no renderer.
+    fn load_web(&self, tab_id: usize, target: &str) {
+        let Some(view) = self.view_for(tab_id) else {
+            return;
+        };
+        set_view_scripts(&view, !self.scripts_blocked_for(target));
+        match view.navigate(target) {
+            Ok(()) => stage("navigate accepted"),
+            Err(error) => eprintln!("[navigate] {target} failed: {error:?}"),
+        }
+    }
+
     /// HTTPS-Only: the HTTPS address to load instead of this plain HTTP one.
     /// `None` when the mode is off, the URL is already secure, or the user
     /// allowed this host over HTTP for the session.
@@ -2637,6 +2655,16 @@ impl App {
             if self.http_exempt.borrow().contains(&host) {
                 return None;
             }
+        }
+        Some(upgraded)
+    }
+
+    /// Upgrades an address for loading and remembers the host as upgraded, so
+    /// a failed secure load can offer the HTTP fallback.
+    fn upgrade_for_load(&self, url: &str) -> Option<String> {
+        let upgraded = self.upgraded_target(url)?;
+        if let Some(host) = site_host(&upgraded) {
+            self.https_upgrades.borrow_mut().insert(host);
         }
         Some(upgraded)
     }
@@ -2657,8 +2685,8 @@ impl App {
         } else {
             self.protection.set(!self.protection.get());
             self.persist();
+            self.push();
         }
-        self.push();
     }
 
     /// Blocks or allows JavaScript for the current site only (menu item).
@@ -2667,14 +2695,18 @@ impl App {
         let Some(host) = site_host(&url) else {
             return;
         };
-        let blocked = self.site_shields.borrow_mut().toggle_scripts(&host);
+        let blocked = {
+            let mut shields = self.site_shields.borrow_mut();
+            shields.toggle_scripts(&host);
+            // Shields off for the site keep scripts allowed: report what runs.
+            shields.scripts_blocked(&host)
+        };
         stage(&format!(
             "scripts for {host}: {}",
             if blocked { "blocked" } else { "allowed" }
         ));
         self.save_shields();
         self.reload();
-        self.push();
     }
 
     fn toggle_safe_view(&self) {
@@ -2772,7 +2804,10 @@ impl App {
             2 => self.duplicate_tab(index),
             3 => self.close_other_tabs(index),
             4 => self.close_tab(index),
-            5 => self.discard_tab(tab.id),
+            5 => {
+                self.discard_tab(tab.id);
+                self.push();
+            }
             10..=14 => {
                 let color = chrome::GROUP_COLORS[(selected - 10) as usize];
                 self.set_tab_group(index, color);
@@ -2782,8 +2817,13 @@ impl App {
         }
     }
 
-    /// Assigns a tab to a colour group (an empty string removes it).
+    /// Assigns a tab to a colour group. An empty or unknown id removes it.
     fn set_tab_group(&self, index: usize, group: &str) {
+        let group = if chrome::GROUP_COLORS.contains(&group) {
+            group
+        } else {
+            ""
+        };
         if let Some(tab) = self.tabs.borrow_mut().get_mut(index) {
             tab.group = group.to_owned();
         }
@@ -3003,13 +3043,15 @@ impl App {
             "tabmenu" => self.open_tab_menu(index),
             "togglegroup" => {
                 let group = value.get("group").and_then(|v| v.as_str()).unwrap_or("");
-                if !group.is_empty() {
-                    let mut collapsed = self.collapsed_groups.borrow_mut();
-                    if !collapsed.remove(group) {
-                        collapsed.insert(group.to_owned());
+                if chrome::GROUP_COLORS.contains(&group) {
+                    {
+                        let mut collapsed = self.collapsed_groups.borrow_mut();
+                        if !collapsed.remove(group) {
+                            collapsed.insert(group.to_owned());
+                        }
                     }
+                    self.push();
                 }
-                self.push();
             }
             "movetab" => {
                 let from = value.get("from").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -3213,7 +3255,7 @@ fn install_tab_handlers(
                     return;
                 }
                 if !args.is_redirected() {
-                    if let Some(upgraded) = app.upgraded_target(&target) {
+                    if let Some(upgraded) = app.upgrade_for_load(&target) {
                         // HTTPS-Only: cancel the plain HTTP load and re-issue it
                         // over HTTPS once this callback has returned.
                         let _ = args.set_cancel(true);
@@ -3286,20 +3328,15 @@ fn install_tab_handlers(
         if let Ok(registration) =
             view.on_web_resource_requested("*", move |request: WebResourceRequest| {
                 let uri = request.uri();
-                if !uri.starts_with("http") {
-                    return None;
-                }
                 let page_url = app.tab(tab_id).map(|tab| tab.url).unwrap_or_default();
-                if !app.shields_for_url(&page_url) {
+                // The policy ignores non-web schemes and allows everything when
+                // shields are off for this page.
+                let shields_on = app.shields_for_url(&page_url);
+                if evaluate_resource_with(bundled_shields(), &uri, &page_url, shields_on) {
                     return None;
                 }
-                if !evaluate_resource_with(bundled_shields(), &uri, &page_url, true) {
-                    app.count_blocked(tab_id);
-                    return Some(
-                        WebResourceResponse::new(Vec::<u8>::new()).status(204, "No Content"),
-                    );
-                }
-                None
+                app.count_blocked(tab_id);
+                Some(WebResourceResponse::new(Vec::<u8>::new()).status(204, "No Content"))
             })
         {
             registrations.push(registration);
@@ -3590,24 +3627,19 @@ fn install_tab_handlers(
                 return;
             };
             let url = app.tab(tab_id).map(|tab| tab.url).unwrap_or_default();
-            if url.starts_with("http") && !app.safe_view.get() && app.shields_for_url(&url) {
-                let css = bundled_shields().cosmetic_css(&url);
-                if !css.is_empty() {
-                    if let Ok(encoded) = serde_json::to_string(&css) {
-                        let script = format!(
-                            "(function(){{if(document.getElementById('kitten-shields-css'))return;var s=document.createElement('style');s.id='kitten-shields-css';s.textContent={encoded};(document.head||document.documentElement).appendChild(s);}})()"
-                        );
-                        let _ = renderer.execute_script(&script, |_| {});
-                    }
-                }
+            if !app.safe_view.get() && app.shields_for_url(&url) {
+                apply_cosmetic_filters(&renderer, &url);
             }
-            if !args.is_success()
-                && app.https_only.get()
+            // An HTTPS-Only upgrade that failed offers the HTTP fallback; a
+            // plain HTTPS failure keeps the normal error page.
+            let upgraded = site_host(&url)
+                .is_some_and(|host| app.https_upgrades.borrow_mut().remove(&host));
+            if upgraded
+                && !args.is_success()
                 && url.starts_with("https://")
+                && app.https_only.get()
                 && !app.safe_view.get()
             {
-                // HTTPS-Only: the secure load failed; offer the plain HTTP
-                // fallback (this session only) on a warning page.
                 app.enqueue(BrowserAction::HttpsWarning(tab_id, url.clone()));
             }
             if app.private || !url.starts_with("http") {
@@ -3631,15 +3663,10 @@ fn restore_tabs(store: &Store, prefs: &kitten_shell::Preferences, private: bool)
     let mut next_id = 0usize;
     let mut make = |url: String, pinned: bool, group: String| {
         next_id += 1;
-        Tab {
-            id: next_id,
-            url,
-            title: String::new(),
-            pinned,
-            blocked: 0,
-            group,
-            sleeping: false,
-        }
+        let mut tab = Tab::new(next_id, url);
+        tab.pinned = pinned;
+        tab.group = group;
+        tab
     };
     if private || !prefs.restore_session {
         return vec![make("kitten://home".to_owned(), false, String::new())];
@@ -4068,6 +4095,7 @@ fn main() -> windows_webview::Result<()> {
         protection: Rc::new(Cell::new(prefs.strict_tracking)),
         https_only: Rc::new(Cell::new(prefs.https_only)),
         http_exempt: Rc::new(RefCell::new(BTreeSet::new())),
+        https_upgrades: Rc::new(RefCell::new(BTreeSet::new())),
         vertical_tabs: Rc::new(Cell::new(prefs.vertical_tabs)),
         collapsed_groups: Rc::new(RefCell::new(BTreeSet::new())),
         site_shields: Rc::new(RefCell::new(if private {
@@ -4151,6 +4179,11 @@ fn main() -> windows_webview::Result<()> {
                 BrowserAction::Navigate(tab_id, target) => {
                     if tab_id == app.active_tab_id() {
                         app.navigate(&target);
+                    } else if app.tab(tab_id).is_some() {
+                        // A background tab upgraded by HTTPS-Only: keep the
+                        // secure address; a sleeping tab loads it on wake.
+                        app.set_tab_url(tab_id, &target);
+                        app.load_web(tab_id, &target);
                     }
                 }
                 BrowserAction::HttpsWarning(tab_id, url) => {

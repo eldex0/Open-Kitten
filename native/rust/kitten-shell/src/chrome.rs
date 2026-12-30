@@ -389,6 +389,7 @@ function render(s){
   var drawnGroup='';
   (s.tabs||[]).forEach(function(t,i){
     var g=t.group||'';
+    if(!g)drawnGroup='';
     if(g&&g!==drawnGroup&&!t.pinned){
       drawnGroup=g;
       var chip=document.createElement('button');
@@ -399,7 +400,7 @@ function render(s){
       chip.onclick=function(ev){ev.stopPropagation();post({cmd:'togglegroup',group:g})};
       tabs.appendChild(chip);
     }
-    if(g&&collapsed.indexOf(g)>=0&&!t.active)return;
+    if(g&&collapsed.indexOf(g)>=0&&!t.active&&!t.pinned)return;
     var d=document.createElement('div');
     d.className='tab'+(t.pinned?' pinned':'')+(t.active?' active':'')+(g?' grouped g-'+g:'')+(t.sleeping?' sleeping':'');
     d.setAttribute('role','tab');

@@ -90,13 +90,26 @@ pub struct ShieldEngine {
     cosmetic: Vec<CosmeticRule>,
 }
 
-/// The host of a URL, lowercased, without port, userinfo or trailing dot.
+/// The host of a web URL, lowercased, without port, userinfo or trailing dot.
+/// Empty for schemes other than http and https.
 pub fn host_of(url: &str) -> String {
-    let without_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority = without_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
+    let rest = match url.split_once("://") {
+        Some((scheme, rest))
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+        {
+            rest
+        }
+        Some(_) => return String::new(),
+        None if url
+            .split(['/', '?', '#'])
+            .next()
+            .is_some_and(|head| head.contains(':')) =>
+        {
+            return String::new();
+        }
+        None => url,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let authority = authority.rsplit('@').next().unwrap_or(authority);
     let host = if let Some(rest) = authority.strip_prefix('[') {
         rest.split(']').next().unwrap_or(rest)
@@ -449,6 +462,15 @@ example.org#@#.keep-me
 /^regex$/
 ||sponsor.example.com^$badoption
 ";
+
+    #[test]
+    fn only_web_urls_have_a_host() {
+        assert_eq!(host_of("https://Example.ORG/x"), "example.org");
+        assert_eq!(host_of("kitten://home"), "");
+        assert_eq!(host_of("data:text/plain,hi"), "");
+        let engine = ShieldEngine::parse("##.ad");
+        assert!(engine.cosmetic_css("kitten://home").is_empty());
+    }
 
     #[test]
     fn host_rules_match_the_domain_and_its_subdomains_only() {

@@ -144,7 +144,9 @@ Sign-ReleaseFile $setup
 
 # 7. Release manifest.
 $releaseManifest = Join-Path $releaseDirectory 'SHA256SUMS.txt'
-$releaseLines = Get-Item -LiteralPath @($portable, $setup) |
+$releaseFiles = @($portable, $setup)
+$releaseFiles += @(Get-ChildItem -LiteralPath $releaseDirectory -Filter 'OpenKitten-Android-*-signed.apk' -File -ErrorAction SilentlyContinue)
+$releaseLines = Get-Item -LiteralPath $releaseFiles |
     Sort-Object Name |
     ForEach-Object {
         $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()

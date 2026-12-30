@@ -147,10 +147,25 @@ numérique.
 
 ### 4. Android
 
-Le dossier `android/` (Kotlin/Gradle, 10 fichiers `.kt`, APK de test dans
-`release/`) n'est pas suivi par git. L'application utilise le WebView Android,
-DuckDuckGo au lieu de Kitten Search local, et n'a pas de CI. Décider : l'ajouter
-au dépôt (après vérification des tailles) ou le sortir de l'arbre.
+Le dossier `android/` (Kotlin/Gradle, 14 fichiers `.kt`) est suivi sur la
+branche `android-1.0.0`. Version 1.0.0 : interface mobile alignée sur Safari (page plein écran,
+barre flottante en bas avec pilule d’adresse, page d’accueil « Favoris »,
+onglets en cartes), modèle Brave repris du PC (liste de filtres embarquée
+`assets/shields_list.txt`, masquage d’éléments, scripts et bouclier par site,
+HTTPS-Only avec repli HTTP pour la session, groupes d’onglets, veille des
+onglets au-delà de quatre moteurs vivants), et trois fonctions de page :
+recherche dans la page, version pour ordinateur par site (agent Chrome bureau,
+réglage `siteDesktop`) et zoom de texte par site de 50 à 200 % (`siteZoom`).
+Un panneau Paramètres dans le menu rassemble HTTPS-Only, le choix du moteur
+de recherche (DuckDuckGo par défaut, Google, Bing, Ecosia), les boucliers,
+l’effacement des cookies, données de site, cache et historique, les réglages
+des onglets et les versions de l’application et d’Android WebView.
+Pas de pause/reprise des téléchargements : le DownloadManager d’Android ne
+propose ni pause ni reprise. Pas de barre latérale verticale sur téléphone.
+L'application utilise le WebView Android, DuckDuckGo au lieu de Kitten Search
+local, et n'a pas de CI. L'APK de version 1.0.0 est signé avec une clé locale
+(`android/keystore/` et `android/keystore.properties`, ignorés par git) ; les
+keystores et mots de passe ne sont pas publiés.
 
 ### 5. Finitions de la barre maison
 

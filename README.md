@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Windows-10%2F11-blue?logo=windows" alt="Windows">
   <img src="https://img.shields.io/badge/Android-8.0%2B-green?logo=android&logoColor=white" alt="Android">
   <img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0">
-  <img src="https://img.shields.io/badge/version-1.0.0-violet" alt="Version 1.0.0">
+  <img src="https://img.shields.io/badge/version-1.1.0-violet" alt="Windows version 1.1.0">
   <img src="https://img.shields.io/badge/tests-205%20Rust%20%2B%2022%20Android-brightgreen" alt="Tests">
 </p>
 
@@ -40,7 +40,7 @@
 
 ## 🖥️ Screenshots
 
-Android 1.0.0 companion (the Windows window uses the same KittenCode palette):
+Windows 1.1.0 adds the Brave-style tools; the Android 1.0.0 companion shares the same KittenCode palette:
 
 | Favorites | Page and floating dock |
 | --- | --- |
@@ -51,7 +51,7 @@ Android 1.0.0 companion (the Windows window uses the same KittenCode palette):
 | ![Tabs](assets/screenshots/android-tabs.png) | ![Settings](assets/screenshots/android-settings.png) |
 
 ```text
-Open Kitten 1.0.0 — Windows + Android
+Open Kitten 1.1.0 — Windows · Android 1.0.0
 Windows: Win32 window, custom title bar, tabs, shields, Kitten Search
 Android: full-screen page, floating bottom address pill, Favorites start page
 No telemetry. No account. No ad or affiliate code.

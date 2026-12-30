@@ -1,13 +1,14 @@
 # CODEX — état d'Open Kitten
 
-Mis à jour le 2026-12-29, après le bouclier par site (modèle Brave). Ce fichier dit ce qui est fait, ce
+Mis à jour le 2026-12-30, après la préparation de la version Windows 1.1.0
+(fonctions Brave) et de l’application Android 1.0.0. Ce fichier dit ce qui est fait, ce
 qui reste et comment vérifier. Il ne remplace ni `README.md` (usage) ni
 `docs/` (contrats).
 
 ## En un regard
 
-La version Windows 1.0.0 est disponible en ZIP portable et en installateur.
-Validation locale sur Windows x64 : 204 tests Rust, 9 tests de recherche, 18
+La version Windows 1.1.0 est disponible en ZIP portable et en installateur.
+Validation locale sur Windows x64 : 205 tests Rust, 9 tests de recherche, 18
 contrôles intégrés. Le cycle d'installation, de réinstallation et de
 désinstallation a été testé par l'agent précédent, pas relancé ici.
 
@@ -89,8 +90,8 @@ désinstallation a été testé par l'agent précédent, pas relancé ici.
 - `--check` imprime le plan sans rien écrire, `--silent` se passe de
   l'assistant, `--license` affiche la licence, `--uninstall` retire les fichiers
   installés, `--dir <chemin>` change la cible.
-- `packaging/build-rust.ps1` produit `release/OpenKitten-1.0.0-portable.zip`,
-  `release/OpenKitten-1.0.0-setup.exe` et `SHA256SUMS.txt` ; accepte un
+- `packaging/build-rust.ps1` produit `release/OpenKitten-1.1.0-portable.zip`,
+  `release/OpenKitten-1.1.0-setup.exe` et `SHA256SUMS.txt` ; accepte un
   certificat Authenticode (`-SigningThumbprint`, `-TimestampUrl`).
 
 ### Corrections
@@ -103,12 +104,12 @@ allocation `Canvas` non bornée.
 
 | Commande | Résultat |
 |---|---|
-| `cargo test --workspace` | 204 tests, 0 échec (28 moteur, 10 sécurité, 5 installeur, 161 shell) |
+| `cargo test --workspace` | 205 tests, 0 échec |
 | `cargo test --manifest-path kitten-search-rs/Cargo.toml` | 9 tests, 0 échec |
-| `cargo build --release --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten` | OK, `open-kitten.exe` 2,4 Mo |
-| `open-kitten.exe --self-test` | `18 of 18 checks passed`, exit 0, WebView2 158.0.4370.45 |
+| `cargo build --release --manifest-path native/rust/kitten-shell/Cargo.toml --bin open-kitten` | OK, `open-kitten.exe` 2,6 Mo |
+| `open-kitten.exe --self-test` | `18 of 18 checks passed`, exit 0, WebView2 159.0.4402.78 |
 | `cargo clippy --workspace --all-targets` | 34 avertissements, non bloquants |
-| `kitten-setup.exe --check` | `embedded payload, 2 file(s), 2.5 MiB`, rien écrit |
+| `kitten-setup.exe --check` | `embedded payload, 2 file(s), 2.7 MiB`, rien écrit |
 
 Non vérifié ici : l'interface à l'écran (pas de fenêtre observable), les
 smoke tests `--ui-smoke-test` / `--private-smoke-test`, et l'installation
@@ -185,7 +186,7 @@ PowerShell et WinForms.
 distribution). `docs/IMPROVEMENTS.md` liste 131 changements livrés et un
 backlog séparé. `main.rs` (≈3 600 lignes) reste à découper. 34 avertissements
 Clippy à traiter avant de rendre le lint bloquant. `release/` garde les
-artefacts 1.0.0 et des APK Android.
+artefacts 1.1.0 (Windows) et 1.0.0 (Android).
 
 ## Comment vérifier
 
